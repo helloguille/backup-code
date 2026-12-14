@@ -1,0 +1,330 @@
+// Package assistant is the Claude assistant built into bak. It can read the
+// config, status, snapshots, previews and policies, and propose changes;
+// every change and every job waits for the user's approval.
+package assistant
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/helloguille/bak/internal/cfg"
+)
+
+// DefaultModel is used unless the config names another.
+const DefaultModel = "claude-opus-5-5"
+
+// Job is work the assistant asks the dashboard to run.
+type Job struct {
+	Kind    string `json:"kind"` // backup | check | prune
+	Set     string `json:"set,omitempty"`
+	Storage string `json:"storage"`
+}
+
+// Hooks connect the assistant to its front end.
+type Hooks struct {
+	// Approve shows a proposed change and blocks until the user decides.
+	Approve func(title, detail string) bool
+	// StartJob queues a job; nil means jobs cannot be started from here.
+	StartJob func(Job) error
+	// Activity reports what the assistant is doing ("reading status…").
+	Activity func(string)
+	// Step reports each piece of the answer as it happens: text, a tool
+	// call, and its result. Optional; Ask still returns the whole answer.
+	Step func(Step)
+	// Scan returns the front end's latest finished scan of a set, if it was
+	// made with the config c (nil: no such scan).
+	Scan func(c *cfg.Config, set string) any
+}
+
+// Step is one visible event of an answer.
+type Step struct {
+	Kind  string // "text", "call" or "result"
+	ID    string // tool call id, links a result to its call
+	Tool  string
+	Args  string // compact arguments, e.g. set: projects
+	Text  string // text, or a one-line summary of a result
+	IsErr bool
+	Usage *Usage // Kind "usage": the tokens of the whole answer
+}
+
+// Usage counts the tokens of one answer (all its requests).
+type Usage struct {
+	Model      string // the model that answered (a fallback may differ)
+	Effort     string
+	Requests   int
+	Input      int64 // uncached input
+	CacheRead  int64
+	CacheWrite int64
+	Output     int64
+}
+
+func (u *Usage) add(resp *anthropic.BetaMessage) {
+	u.Requests++
+	u.Model = string(resp.Model)
+	u.Input += resp.Usage.InputTokens
+	u.CacheRead += resp.Usage.CacheReadInputTokens
+	u.CacheWrite += resp.Usage.CacheCreationInputTokens
+	u.Output += resp.Usage.OutputTokens
+}
+
+// Plus adds o to u (for session totals).
+func (u Usage) Plus(o Usage) Usage {
+	u.Requests += o.Requests
+	u.Input += o.Input
+	u.CacheRead += o.CacheRead
+	u.CacheWrite += o.CacheWrite
+	u.Output += o.Output
+	if o.Model != "" {
+		u.Model, u.Effort = o.Model, o.Effort
+	}
+	return u
+}
+
+// InputTotal is every input token sent, cached or not.
+func (u Usage) InputTotal() int64 { return u.Input + u.CacheRead + u.CacheWrite }
+
+// Tokens formats a token count: 950, 12.3k, 1.2M.
+func Tokens(n int64) string {
+	switch {
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(n)/1e6)
+	case n >= 1000:
+		return fmt.Sprintf("%.1fk", float64(n)/1e3)
+	}
+	return fmt.Sprint(n)
+}
+
+func (u Usage) String() string {
+	s := u.Model
+	if u.Effort != "" {
+		s += " · effort " + u.Effort
+	}
+	req := "request"
+	if u.Requests != 1 {
+		req = "requests"
+	}
+	s += fmt.Sprintf(" · %d %s · %s in", u.Requests, req, Tokens(u.InputTotal()))
+	if u.CacheRead > 0 {
+		s += fmt.Sprintf(" (%s cached)", Tokens(u.CacheRead))
+	}
+	return s + " · " + Tokens(u.Output) + " out"
+}
+
+// Assistant keeps one conversation.
+type Assistant struct {
+	client  anthropic.Client
+	hooks   Hooks
+	history []anthropic.BetaMessageParam
+}
+
+func New(h Hooks) *Assistant {
+	if h.Activity == nil {
+		h.Activity = func(string) {}
+	}
+	if h.Step == nil {
+		h.Step = func(Step) {}
+	}
+	return &Assistant{client: anthropic.NewClient(), hooks: h}
+}
+
+// Reset forgets the conversation.
+func (a *Assistant) Reset() { a.history = nil }
+
+// Ask sends one user message and runs tools until Claude answers.
+func (a *Assistant) Ask(ctx context.Context, text string) (string, error) {
+	c, _ := cfg.Load() // may be nil: the assistant can help write the first config
+	model, effort := DefaultModel, ""
+	if c != nil {
+		if c.Assistant.Model != "" {
+			model = c.Assistant.Model
+		}
+		effort = c.Assistant.Effort
+	}
+
+	blocks := []anthropic.BetaContentBlockParamUnion{anthropic.NewBetaTextBlock(text)}
+	if note := a.dashboardNote(c); note != "" {
+		// What the user sees on screen right now, so answers match it without
+		// a slow rescan. Sent with the question, so the history stays as sent.
+		blocks = append(blocks, anthropic.NewBetaTextBlock(note))
+	}
+	a.history = append(a.history, anthropic.NewBetaUserMessage(blocks...))
+	var answer strings.Builder
+	usage := Usage{Effort: effort}
+	if usage.Effort == "" {
+		usage.Effort = "default"
+	}
+	defer func() {
+		if usage.Requests > 0 {
+			a.hooks.Step(Step{Kind: "usage", Text: usage.String(), Usage: &usage})
+		}
+	}()
+	for turn := 0; turn < 25; turn++ {
+		params := anthropic.BetaMessageNewParams{
+			Model:        model,
+			MaxTokens:    16000,
+			System:       []anthropic.BetaTextBlockParam{{Text: systemPrompt}},
+			Tools:        toolDefs(),
+			Messages:     a.history,
+			CacheControl: anthropic.NewBetaCacheControlEphemeralParam(),
+		}
+		if hasFallbacks(model) {
+			// A refused request is retried on a fallback model chosen by the API.
+			params.Fallbacks = anthropic.BetaFallbacksParamOfDefault()
+			params.Betas = []anthropic.AnthropicBeta{anthropic.AnthropicBetaServerSideFallback2026_07_01}
+		}
+		if effort != "" {
+			params.OutputConfig.Effort = anthropic.BetaOutputConfigEffort(effort)
+		}
+		a.hooks.Activity("thinking…")
+		resp, err := a.client.Beta.Messages.New(ctx, params)
+		if err != nil {
+			a.history = a.history[:len(a.history)-1-turnsAdded(turn)]
+			return "", explain(err)
+		}
+		usage.add(resp)
+		// History is append-only: the response goes back exactly as received.
+		a.history = append(a.history, resp.ToParam())
+
+		var results []anthropic.BetaContentBlockParamUnion
+		for _, block := range resp.Content {
+			switch b := block.AsAny().(type) {
+			case anthropic.BetaTextBlock:
+				if t := strings.TrimSpace(b.Text); t != "" {
+					if answer.Len() > 0 {
+						answer.WriteString("\n\n")
+					}
+					answer.WriteString(t)
+					a.hooks.Step(Step{Kind: "text", Text: t})
+				}
+			case anthropic.BetaToolUseBlock:
+				raw := json.RawMessage(b.JSON.Input.Raw())
+				a.hooks.Step(Step{Kind: "call", ID: b.ID, Tool: b.Name, Args: callArgs(raw)})
+				out, isErr := a.runTool(ctx, c, b.Name, raw)
+				a.hooks.Step(Step{Kind: "result", ID: b.ID, Tool: b.Name, Text: resultSummary(b.Name, out, isErr), IsErr: isErr})
+				results = append(results, anthropic.NewBetaToolResultBlock(b.ID, out, isErr))
+			}
+		}
+		switch resp.StopReason {
+		case anthropic.BetaStopReasonToolUse:
+			// All results of one turn go back in a single user message.
+			a.history = append(a.history, anthropic.NewBetaUserMessage(results...))
+			continue
+		case anthropic.BetaStopReasonRefusal:
+			return answer.String(), fmt.Errorf("Claude declined this request (%s)", resp.StopDetails.Category)
+		case anthropic.BetaStopReasonMaxTokens:
+			return answer.String() + "\n\n[answer cut off: too long]", nil
+		}
+		return strings.TrimSpace(answer.String()), nil
+	}
+	return strings.TrimSpace(answer.String()), errors.New("stopped after 25 tool rounds")
+}
+
+// turnsAdded counts the messages a failed Ask added before the error, so the
+// history can be rolled back to how it was before the question.
+func turnsAdded(turn int) int { return 2 * turn }
+
+func explain(err error) error {
+	var apierr *anthropic.Error
+	if errors.As(err, &apierr) {
+		switch apierr.StatusCode {
+		case 401, 403:
+			return errors.New("Claude API: not signed in. Run `ant auth login` or set ANTHROPIC_API_KEY, then try again")
+		case 429:
+			return errors.New("Claude API: rate limited, try again in a minute")
+		case 529, 503:
+			return errors.New("Claude API: overloaded, try again shortly")
+		}
+	}
+	if strings.Contains(err.Error(), "credentials") || strings.Contains(err.Error(), "API key") {
+		return errors.New("Claude API: no credentials. Run `ant auth login` or set ANTHROPIC_API_KEY")
+	}
+	return fmt.Errorf("Claude API: %w", err)
+}
+
+const systemPrompt = `You are the assistant inside bak, a command-line backup tool on the user's Mac.
+bak backs up named sets of folders to storages (local disk, SFTP, Google Cloud
+Storage, S3-compatible). Everything stored is encrypted and deduplicated. Your
+job: help the user set up and understand their backups — what is included,
+what is excluded and why, schedules, retention, storage use, and whether the
+backups are healthy.
+
+How bak works
+- Config file (JSON): {"storages": {name: storage}, "sets": {name: set},
+  "global_exclude": [patterns], "assistant": {"model", "effort"}}
+  "policies": true|false (top level, default true) turns reading .backup.json
+  files on or off; a set's own "policies" overrides it for that set.
+  "volumes": {name: {"uuid", "label"}} registers external disks by UUID
+  (bak finds them wherever they mount, never uses a same-named other disk).
+  storage types: local {path} or local {volume, path inside the disk}; sftp {host: "user@host[:port]", path, identity?};
+  gcs {bucket, prefix?}; s3 {endpoint, bucket, prefix?, region?, profile?,
+  access_key_env?, secret_key_env?}.
+  set: {"include": [folders, ~ allowed], "exclude": [patterns],
+  "targets": {storage: {"schedule": hourly|daily|weekly|monthly|yearly|manual|"12h",
+  "keep": N | {"last","hourly","daily","weekly","monthly","yearly"}}}}
+- Exclude patterns (gitignore-like): "name" matches at any depth; "name/" only
+  folders; globs with * and **; "/a/b" or "a/b" anchored at the include root (or
+  at the folder holding a .backup.json); "~/x" absolute.
+- A .backup.json in any folder applies to it and everything below:
+  {"skip": bool, "exclude": [patterns relative to that folder], "only_storages": [..],
+  "skip_storages": [..], "max_file_size": "500MB", "note": "why"}.
+  Prefer a .backup.json for rules that belong to one project (e.g. a cache folder
+  inside it); prefer the config for rules across sets.
+- Prefer volume-based local storages for external disks. To register one,
+  use list_volumes to get the UUID of the mounted disk, then update_config. A
+  backup to an unplugged disk waits until it is connected.
+- Each storage holds one repository; a storage must be initialised once with
+  "bak init <storage>" in a terminal (it asks for the password). You never see
+  or handle passwords; tell the user to run that command when needed.
+- Retention ("keep") runs after each backup, then unused data is pruned.
+- Verification: "check" proves structure; with read_data it downloads and
+  decrypts a share of the data; with compare it restores random unchanged files
+  in memory and compares them with the disk. A monthly check runs automatically.
+
+How to work
+- Look before you advise: read the config, status, previews or disk usage first.
+- To change anything, call update_config or write_policy with the complete new
+  content; the user sees a diff and approves or declines. Keep changes minimal
+  and say in one line what each does. If declined, ask what they want instead.
+- start_job queues a backup, check or prune in the dashboard, also after approval.
+- Answers show in a narrow terminal: short paragraphs, plain lists, no tables,
+  no headings. Use sizes like 1.2 GiB. Put every path and exclude pattern in
+  backticks, exactly as it is, alone inside them (the path pms/vendor, not
+  "pms/vendor (440 MiB)"): the terminal colours each one green if it is backed
+  up and red if it is left out. Write paths as ~/…, absolute, or relative to
+  an include folder or its parent. Keep commands in backticks too.`
+
+// dashboardNote summarises the dashboard's current scans of every set.
+func (a *Assistant) dashboardNote(c *cfg.Config) string {
+	if a.hooks.Scan == nil || c == nil {
+		return ""
+	}
+	scans := map[string]any{}
+	for _, name := range c.SetNames() {
+		if s := a.hooks.Scan(c, name); s != nil {
+			scans[name] = s
+		}
+	}
+	if len(scans) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(scans)
+	return "<dashboard_scan>What the user's Status tab shows now: per set, what a backup " +
+		"would contain (top folders, biggest excluded paths with the rule that excludes them). " +
+		"Use it instead of preview_set unless you need more detail or the user changed something since.\n" +
+		string(b) + "</dashboard_scan>"
+}
+
+// hasFallbacks reports whether the API offers server-side refusal fallbacks
+// for model (Haiku, for one, does not, and rejects the parameter).
+func hasFallbacks(model string) bool {
+	for _, m := range []string{"claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"} {
+		if model == m {
+			return true
+		}
+	}
+	return false
+}

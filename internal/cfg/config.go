@@ -1,0 +1,434 @@
+// Package cfg loads and validates bak's configuration, per-directory
+// .backup.json policies, run state and repository passwords.
+package cfg
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config is the whole of ~/.config/bak/config.json.
+type Config struct {
+	Volumes       map[string]*Volume  `json:"volumes,omitempty"`
+	Storages      map[string]*Storage `json:"storages"`
+	Sets          map[string]*Set     `json:"sets"`
+	GlobalExclude []string            `json:"global_exclude,omitempty"`
+	// Policies: read the .backup.json file of every folder (default true).
+	Policies  *bool           `json:"policies,omitempty"`
+	Assistant AssistantConfig `json:"assistant,omitzero"`
+}
+
+// AssistantConfig tunes the built-in Claude assistant.
+type AssistantConfig struct {
+	Model  string `json:"model,omitempty"`  // default claude-opus-5-5
+	Effort string `json:"effort,omitempty"` // low|medium|high|xhigh|max
+}
+
+// Volume is a registered disk, recognised by its UUID wherever it mounts
+// (see `bak volume add`).
+type Volume struct {
+	UUID  string    `json:"uuid"`
+	Label string    `json:"label"` // Finder name when registered
+	Size  int64     `json:"size,omitempty"`
+	Added time.Time `json:"added,omitzero"`
+}
+
+// Storage is one place backups are written to. Each storage holds one
+// encrypted, deduplicated repository shared by all sets that target it.
+type Storage struct {
+	Type string `json:"type"` // local | sftp | gcs | s3
+
+	// local: Path is a folder, or (with Volume) a folder inside that disk.
+	Path   string `json:"path,omitempty"`
+	Volume string `json:"volume,omitempty"`
+
+	// sftp: Host is "user@host" or "user@host:port"; Path is the remote folder.
+	Host     string `json:"host,omitempty"`
+	Identity string `json:"identity,omitempty"` // private key file; ssh-agent is tried first
+
+	// gcs and s3
+	Bucket string `json:"bucket,omitempty"`
+	Prefix string `json:"prefix,omitempty"`
+
+	// s3
+	Endpoint     string `json:"endpoint,omitempty"` // e.g. s3.amazonaws.com, fsn1.your-objectstorage.com
+	Region       string `json:"region,omitempty"`
+	Profile      string `json:"profile,omitempty"`        // ~/.aws/credentials profile
+	AccessKeyEnv string `json:"access_key_env,omitempty"` // env var holding the access key
+	SecretKeyEnv string `json:"secret_key_env,omitempty"` // env var holding the secret key
+	Insecure     bool   `json:"insecure,omitempty"`       // plain http (local MinIO only)
+
+	// Uploads in parallel; default 8 (local 4).
+	Parallel int `json:"parallel,omitempty"`
+}
+
+// Set is a named group of folders backed up together.
+type Set struct {
+	Include []string `json:"include"`
+	Exclude []string `json:"exclude,omitempty"`
+	// Policies overrides the global "policies" for this set.
+	Policies *bool              `json:"policies,omitempty"`
+	Targets  map[string]*Target `json:"targets"`
+}
+
+// Target says how often a set goes to one storage and how much history stays.
+type Target struct {
+	Schedule string    `json:"schedule"` // hourly|daily|weekly|monthly|yearly|manual or a duration like 12h
+	Keep     Retention `json:"keep,omitempty"`
+}
+
+// Retention follows the usual grandfather-father-son scheme. In JSON it can be
+// a plain number (keep that many latest snapshots) or an object.
+type Retention struct {
+	Last    int `json:"last,omitempty"`
+	Hourly  int `json:"hourly,omitempty"`
+	Daily   int `json:"daily,omitempty"`
+	Weekly  int `json:"weekly,omitempty"`
+	Monthly int `json:"monthly,omitempty"`
+	Yearly  int `json:"yearly,omitempty"`
+}
+
+func (r *Retention) UnmarshalJSON(b []byte) error {
+	if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+		*r = Retention{Last: n}
+		return nil
+	}
+	type plain Retention
+	return json.Unmarshal(b, (*plain)(r))
+}
+
+func (r Retention) IsZero() bool { return r == Retention{} }
+
+func (r Retention) String() string {
+	if r.IsZero() {
+		return "keep all"
+	}
+	var parts []string
+	add := func(n int, s string) {
+		if n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", n, s))
+		}
+	}
+	add(r.Last, "last")
+	add(r.Hourly, "hourly")
+	add(r.Daily, "daily")
+	add(r.Weekly, "weekly")
+	add(r.Monthly, "monthly")
+	add(r.Yearly, "yearly")
+	return strings.Join(parts, ", ")
+}
+
+// Dir is bak's config folder: $BAK_HOME or ~/.config/bak.
+func Dir() string {
+	if d := os.Getenv("BAK_HOME"); d != "" {
+		return d
+	}
+	h, _ := os.UserHomeDir()
+	return filepath.Join(h, ".config", "bak")
+}
+
+// Path is the config file location ($BAK_CONFIG overrides).
+func Path() string {
+	if p := os.Getenv("BAK_CONFIG"); p != "" {
+		return p
+	}
+	return filepath.Join(Dir(), "config.json")
+}
+
+// Load reads and validates the config.
+func Load() (*Config, error) {
+	b, err := os.ReadFile(Path())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("no config at %s: run `bak example > %s` and edit it, or ask the assistant", Path(), Path())
+	}
+	if err != nil {
+		return nil, err
+	}
+	return Parse(b)
+}
+
+// Parse decodes and validates config JSON (unknown fields are errors, so typos surface).
+func Parse(b []byte) (*Config, error) {
+	dec := json.NewDecoder(strings.NewReader(string(b)))
+	dec.DisallowUnknownFields()
+	var c Config
+	if err := dec.Decode(&c); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	if err := c.Validate(); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+// Save validates and writes the config atomically, keeping a .bak copy of the old one.
+func Save(c *Config) error {
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	if c.Policies == nil { // write the default out, so the switch is visible
+		on := true
+		c.Policies = &on
+	}
+	b, err := c.Marshal()
+	if err != nil {
+		return err
+	}
+	p := Path()
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	if old, err := os.ReadFile(p); err == nil {
+		_ = os.WriteFile(p+".bak", old, 0o600)
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
+func (c *Config) Marshal() ([]byte, error) {
+	b, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
+// Validate checks references, types and schedules.
+func (c *Config) Validate() error {
+	var errs []string
+	for name, s := range c.Storages {
+		if s == nil {
+			errs = append(errs, fmt.Sprintf("storage %q is empty", name))
+			continue
+		}
+		switch s.Type {
+		case "local":
+			switch {
+			case s.Volume != "":
+				if _, ok := c.Volumes[s.Volume]; !ok {
+					errs = append(errs, fmt.Sprintf("storage %q: volume %q is not registered (bak volume add)", name, s.Volume))
+				}
+				if filepath.IsAbs(s.Path) {
+					errs = append(errs, fmt.Sprintf("storage %q: with a volume, path is a folder inside it (like \"bak\"), not %q", name, s.Path))
+				}
+			case s.Path == "":
+				errs = append(errs, fmt.Sprintf("storage %q: local needs path or volume", name))
+			}
+		case "sftp":
+			if s.Host == "" || s.Path == "" {
+				errs = append(errs, fmt.Sprintf("storage %q: sftp needs host and path", name))
+			}
+		case "gcs":
+			if s.Bucket == "" {
+				errs = append(errs, fmt.Sprintf("storage %q: gcs needs bucket", name))
+			}
+		case "s3":
+			if s.Bucket == "" || s.Endpoint == "" {
+				errs = append(errs, fmt.Sprintf("storage %q: s3 needs endpoint and bucket", name))
+			}
+		default:
+			errs = append(errs, fmt.Sprintf("storage %q: type must be local, sftp, gcs or s3 (got %q)", name, s.Type))
+		}
+	}
+	for name, v := range c.Volumes {
+		if v == nil || v.UUID == "" {
+			errs = append(errs, fmt.Sprintf("volume %q has no uuid", name))
+		}
+	}
+	for name, set := range c.Sets {
+		if set == nil {
+			errs = append(errs, fmt.Sprintf("set %q is empty", name))
+			continue
+		}
+		if strings.ContainsAny(name, "|/ ") {
+			errs = append(errs, fmt.Sprintf("set %q: name may not contain spaces, / or |", name))
+		}
+		if len(set.Include) == 0 {
+			errs = append(errs, fmt.Sprintf("set %q: include is empty", name))
+		}
+		if len(set.Targets) == 0 {
+			errs = append(errs, fmt.Sprintf("set %q: no targets", name))
+		}
+		for st, t := range set.Targets {
+			if _, ok := c.Storages[st]; !ok {
+				errs = append(errs, fmt.Sprintf("set %q: target %q is not a defined storage", name, st))
+			}
+			if t == nil {
+				errs = append(errs, fmt.Sprintf("set %q: target %q is empty", name, st))
+				continue
+			}
+			if _, err := ParseSchedule(t.Schedule); err != nil {
+				errs = append(errs, fmt.Sprintf("set %q target %q: %v", name, st, err))
+			}
+		}
+	}
+	if len(errs) > 0 {
+		sort.Strings(errs)
+		return errors.New("invalid config:\n  " + strings.Join(errs, "\n  "))
+	}
+	return nil
+}
+
+// SetNames returns set names sorted.
+func (c *Config) SetNames() []string {
+	var out []string
+	for k := range c.Sets {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// StorageNames returns storage names sorted.
+func (c *Config) StorageNames() []string {
+	var out []string
+	for k := range c.Storages {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// VolumeNames returns registered volume names sorted.
+func (c *Config) VolumeNames() []string {
+	var out []string
+	for k := range c.Volumes {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Pair is one (set, storage) job.
+type Pair struct {
+	Set, Storage string
+	Target       *Target
+}
+
+func (p Pair) Key() string { return p.Set + "|" + p.Storage }
+
+// Pairs lists every (set, storage) combination, sorted.
+func (c *Config) Pairs() []Pair {
+	var out []Pair
+	for _, s := range c.SetNames() {
+		set := c.Sets[s]
+		var sts []string
+		for st := range set.Targets {
+			sts = append(sts, st)
+		}
+		sort.Strings(sts)
+		for _, st := range sts {
+			out = append(out, Pair{Set: s, Storage: st, Target: set.Targets[st]})
+		}
+	}
+	return out
+}
+
+// Schedule is how often a target should run. Zero means manual only.
+type Schedule struct {
+	Every  time.Duration
+	Months int // monthly / yearly use calendar arithmetic
+	Name   string
+}
+
+func ParseSchedule(s string) (Schedule, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "manual", "":
+		return Schedule{Name: "manual"}, nil
+	case "hourly":
+		return Schedule{Every: time.Hour, Name: "hourly"}, nil
+	case "daily":
+		return Schedule{Every: 24 * time.Hour, Name: "daily"}, nil
+	case "weekly":
+		return Schedule{Every: 7 * 24 * time.Hour, Name: "weekly"}, nil
+	case "monthly":
+		return Schedule{Months: 1, Name: "monthly"}, nil
+	case "yearly":
+		return Schedule{Months: 12, Name: "yearly"}, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d < time.Minute {
+		return Schedule{}, fmt.Errorf("schedule %q: use hourly, daily, weekly, monthly, yearly, manual or a duration like 6h", s)
+	}
+	return Schedule{Every: d, Name: s}, nil
+}
+
+func (s Schedule) Manual() bool { return s.Every == 0 && s.Months == 0 }
+
+// Next is when a target last successful at `last` is due again. Zero last means due now.
+func (s Schedule) Next(last time.Time) time.Time {
+	if s.Manual() {
+		return time.Time{}
+	}
+	if last.IsZero() {
+		return time.Unix(0, 0)
+	}
+	if s.Months > 0 {
+		// Allow a day of slack so a "monthly" run on the 31st doesn't drift.
+		return last.AddDate(0, s.Months, 0).Add(-24 * time.Hour)
+	}
+	// Ten minutes of slack so an hourly agent tick doesn't skip a daily run.
+	return last.Add(s.Every - 10*time.Minute)
+}
+
+// ExpandHome turns a leading ~ into the home folder.
+func ExpandHome(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		h, _ := os.UserHomeDir()
+		return filepath.Join(h, strings.TrimPrefix(p, "~"))
+	}
+	return p
+}
+
+// Example is a starter config written by `bak example`.
+const Example = `{
+  "volumes": {
+    "red": { "uuid": "51D49780-017D-4EBC-AB81-6002D8F6DAC0", "label": "RED" }
+  },
+  "storages": {
+    "ssd":     { "type": "local", "volume": "red", "path": "bak" },
+    "gbucket": { "type": "gcs",   "bucket": "my-backups", "prefix": "bak" },
+    "server":  { "type": "sftp",  "host": "me@backup.example.com", "path": "/srv/bak" },
+    "r2":      { "type": "s3",    "endpoint": "ACCOUNT.r2.cloudflarestorage.com", "bucket": "bak",
+                 "access_key_env": "R2_ACCESS_KEY", "secret_key_env": "R2_SECRET_KEY" }
+  },
+  "global_exclude": [".DS_Store", "node_modules/", ".cache/", "*.tmp"],
+  "policies": true,
+  "sets": {
+    "projects": {
+      "include": ["~/webapps/pms", "~/webapps/airlineceo"],
+      "exclude": ["/backend/cache/", "/log/", "/tmp/", "*.log"],
+      "targets": {
+        "ssd":     { "schedule": "weekly", "keep": { "weekly": 8, "monthly": 6 } },
+        "gbucket": { "schedule": "yearly", "keep": 3 }
+      }
+    },
+    "workspace": {
+      "include": ["~/workspace", "~/Documents"],
+      "targets": { "ssd": { "schedule": "daily", "keep": { "daily": 7, "weekly": 4 } } }
+    }
+  }
+}
+`
+
+// ReadPolicies reports whether backups of set apply .backup.json files:
+// the set's own setting, else the global one, else yes.
+func (c *Config) ReadPolicies(set *Set) bool {
+	if set != nil && set.Policies != nil {
+		return *set.Policies
+	}
+	if c.Policies != nil {
+		return *c.Policies
+	}
+	return true
+}
