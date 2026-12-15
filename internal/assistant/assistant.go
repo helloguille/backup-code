@@ -146,15 +146,7 @@ func Tokens(n int64) string {
 }
 
 func (u Usage) String() string {
-	s := u.Model
-	if u.Effort != "" {
-		s += " | effort " + u.Effort
-	}
-	req := "request"
-	if u.Requests != 1 {
-		req = "requests"
-	}
-	s += fmt.Sprintf(" | %d %s | %s in", u.Requests, req, Tokens(u.InputTotal()))
+	s := u.Model + fmt.Sprintf(" | %s in", Tokens(u.InputTotal()))
 	if u.CacheRead > 0 {
 		s += fmt.Sprintf(" (%s cached)", Tokens(u.CacheRead))
 	}
@@ -366,9 +358,13 @@ How bak works
   set: {"include": [folders, ~ allowed], "exclude": [patterns],
   "targets": {storage: {"schedule": hourly|daily|weekly|monthly|yearly|manual|"12h",
   "keep": N | {"last","hourly","daily","weekly","monthly","yearly"}}}}
-- Exclude patterns (gitignore-like): "name" matches at any depth; "name/" only
-  folders; globs with * and **; "/a/b" or "a/b" anchored at the include root (or
-  at the folder holding a .backup.json); "~/x" absolute.
+- Exclude patterns follow .gitignore exactly, with the include root (or the
+  folder holding a .backup.json) as the repository root: "name" matches at any
+  depth; "name/" only folders; * and ? never match "/"; ** spans folders
+  ("**/x", "a/**", "a/**/b"); a slash at the start or in the middle anchors;
+  "!pattern" includes again (the last matching pattern wins, and nothing inside
+  an excluded folder can be included again); "#" starts a comment. One addition:
+  "~/x" is an absolute path in the home folder.
 - A .backup.json in any folder applies to it and everything below:
   {"skip": bool, "exclude": [patterns relative to that folder], "only_storages": [..],
   "skip_storages": [..], "max_file_size": "500MB", "note": "why"}.
@@ -401,6 +397,17 @@ How bak works
   decrypts a share of the data; with compare it restores random unchanged files
   in memory and compares them with the disk. A monthly check runs automatically.
 
+Always say where things are
+- Whenever you mention a folder, file or project, give its full path
+  (with ~ for the home folder), so it cannot be confused with another:
+  "PMS (~/webapps/pms)", "the vendor folders (~/webapps/pms/vendor/ and
+  ~/webapps/pms/.deploy/vendor/)". Never a bare name like "PMS" or
+  "vendor". The same for disks (label and mount point) and storages
+  (name and where they are).
+- Earlier messages in this conversation may describe a config that has
+  changed since. Go by the current config and get_status; do not bring up
+  storages, sets or folders that no longer exist unless the user asks.
+
 Words matter: "backed up" vs "included"
 - Something is backed up only when a backup of a set that includes it has
   completed (see <backups_run>, or get_status). If that set has never
@@ -417,7 +424,7 @@ How to work
   and say in one line what each does. If declined, ask what they want instead.
 - start_job queues a backup, check or prune, also after approval. The user is
   already in the dashboard (bak's screen, with tabs 1 Overview, 2 Snapshots,
-  3 Disks, 4 Assistant, where you are; a folder's .backup.json is edited from its
+  3 Disks, 4 Log (everything bak did: hourly job, commands, dashboard), 5 Assistant, where you are; a folder's .backup.json is edited from its
   path report in Overview, key p); never say "open the dashboard".
 - Only suggest storages that exist in the config. A storage removed from it
   is gone; do not offer to add it back unless the user asks.
@@ -464,6 +471,7 @@ func (a *Assistant) dashboardNote(c *cfg.Config) string {
 		b.WriteString(line + "\n")
 	}
 	b.WriteString("</backups_run>\n")
+	b.WriteString("<reminder>Give the full path (~/…) of every folder, file or project you mention, every time.</reminder>\n")
 	b.WriteString(automaticNote(sched.Get(), time.Now()))
 
 	if a.hooks.Scan != nil {

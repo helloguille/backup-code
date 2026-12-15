@@ -45,7 +45,7 @@ Run "bak volume" alone to detect mounted disks and register them interactively.`
 	add := &cobra.Command{
 		Use:   "add <name> [mountpoint]",
 		Short: "Register a mounted disk (without a mountpoint: list candidates)",
-		Args:  cobra.RangeArgs(1, 2),
+		Args:  needArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := loadConfig()
 			if err != nil {
@@ -146,7 +146,7 @@ Run "bak volume" alone to detect mounted disks and register them interactively.`
 	rm := &cobra.Command{
 		Use:   "rm <name>",
 		Short: "Unregister a disk and its storage (the backups stay on the disk)",
-		Args:  cobra.ExactArgs(1),
+		Args:  needArgs(1, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := loadConfig()
 			if err != nil {

@@ -163,7 +163,6 @@ func (v *statusView) reportView(m *model) string {
 	r := v.stack[len(v.stack)-1]
 	w := m.w - 8
 	var lines []string
-	add := func(k, val string) { lines = append(lines, sDim.Render(cell(k, 14))+val) }
 
 	// breadcrumb: set › include › sub › sub
 	crumbs := []string{sDim.Render("set ") + sKey.Render(r.set)}
@@ -178,61 +177,58 @@ func (v *statusView) reportView(m *model) string {
 	if !r.loading() && !r.at.IsZero() {
 		head += sDim.Render(fmt.Sprintf("   scanned %s in %s", r.at.Local().Format("15:04"), r.took.Round(time.Second)))
 	}
-	lines = append(lines, head, "")
-	add("path", r.path)
+	lines = append(lines, head, "") // the path is in the title
 
 	set := m.cfg.Sets[r.set]
 	switch {
 	case r.excl != nil:
-		add("included", sFail.Render("no")+sDim.Render(": excluded by ")+r.excl.Reason+sDim.Render(", written in ")+ruleWhere(r.excl.Origin, r.set))
+		lines = append(lines, badge("LEFT OUT", cFail)+"  "+sFail.Render(r.excl.Reason)+sDim.Render("  from ")+ruleWhere(r.excl.Origin, r.set))
 	case r.err != nil:
-		add("status", sFail.Render(r.err.Error()))
-	case r.root == r.path:
-		add("included", sOK.Render("yes")+sDim.Render(": an include path of set "+r.set))
+		lines = append(lines, badge("ERROR", cFail)+"  "+sFail.Render(r.err.Error()))
+	case r.root == r.path || r.root == "":
+		lines = append(lines, badge("BACKED UP", cOK)+sDim.Render("  an include path of set "+r.set))
 	default:
-		add("included", sOK.Render("yes")+sDim.Render(": inside "+tilde(r.root)+", an include path of set "+r.set))
+		lines = append(lines, badge("BACKED UP", cOK)+sDim.Render("  inside "+tilde(r.root)+", an include path of set "+r.set))
 	}
 	if r.loading() {
-		lines = append(lines, "", m.spin.View()+" scanning"+sDim.Render(": what a backup takes from here, with your excludes and .backup.json policies…"))
+		lines = append(lines, "", m.spin.View()+sDim.Render(" scanning"))
 		return sBox.Width(m.w-4).Render(strings.Join(lines, "\n")) + "\n " + v.reportHelp()
 	}
 	if r.res == nil {
 		return sBox.Width(m.w-4).Render(strings.Join(lines, "\n")) + "\n " + v.reportHelp()
 	}
-	total := fmt.Sprintf("%s in %s files, %s folders", sBold.Render(ops.HumanBytes(r.res.Bytes)),
-		humanize.Comma(r.res.Files), humanize.Comma(max(r.res.Dirs-1, 0)))
+	lines = append(lines, "")
+
 	if r.res.Truncated {
-		total += sWarn.Render("  (stopped early: at least this much)")
+		lines = append(lines, sWarn.Render("scan stopped early: the totals are at least this much"))
 	}
-	if r.excl != nil {
-		add("left out", total)
-	} else {
-		add("backs up", total)
+	if r.excl != nil && !r.excl.IsDir { // a single file: its size says it all
+		lines = append(lines, sDim.Render("left out ")+sBold.Render(ops.HumanBytes(r.res.Bytes)))
 	}
-	if r.excl != nil {
-		if r.excl.Origin == "" {
-			add("rule", sDim.Render("built into bak, cannot be edited"))
-		} else {
-			add("rule", sDim.Render("to back it up after all, press p and remove the rule"))
-		}
-	} else if r.policy != nil {
-		add("policy", sCode.Render(cfg.PolicyFile)+sDim.Render(" here: ")+r.policy.Summary())
-	} else {
-		add("policy", sDim.Render("no "+cfg.PolicyFile+" here; press p to add rules for this folder"))
-	}
-	if set != nil && r.excl == nil {
-		if run := lastRun(m, r.set); run != "" {
-			add("last backup", run)
-		}
+	if r.excl != nil && !r.excl.IsDir {
+		return v.reportEnd(m, r, set, lines)
 	}
 
-	// Room left for the two lists.
-	room := m.bodyHeight() - len(lines) - 9
+	// Room left for the table.
+	room := m.bodyHeight() - len(lines) - 12
 	exclRows := min(len(r.excluded), max(room/3, 3))
+	if r.excl != nil {
+		exclRows = 0 // everything in here is left out: one list
+	}
 	kidRows := max(room-exclRows, 3)
 
-	// Sub-folders, alphabetical, with a window that follows the cursor.
-	var sub [][]string
+	var rows [][]string
+	var kinds []byte
+	row := func(k byte, cells ...string) { rows, kinds = append(rows, cells), append(kinds, k) }
+	group := "included"
+	if r.excl != nil {
+		group = "left out"
+	}
+	row('h', group, ops.HumanBytes(r.res.Bytes), humanize.Comma(r.res.Files)) // the group's totals
+	kidKind := byte('i')
+	if r.excl != nil {
+		kidKind = 'x'
+	}
 	var kb, kf int64
 	for _, k := range r.kids {
 		kb, kf = kb+k.Bytes, kf+k.Files
@@ -243,7 +239,7 @@ func (v *statusView) reportView(m *model) string {
 	}
 	end := min(len(r.kids), start+kidRows)
 	if start > 0 {
-		sub = append(sub, []string{"", fmt.Sprintf("↑ %d more", start), "", ""})
+		row('d', fmt.Sprintf("  ↑ %d more", start), "", "")
 	}
 	for i := start; i < end; i++ {
 		k := r.kids[i]
@@ -251,53 +247,25 @@ func (v *statusView) reportView(m *model) string {
 		if i == r.cursor {
 			name = "▌ " + filepath.Base(k.Path) + "/"
 		}
-		sub = append(sub, []string{"", name, ops.HumanBytes(k.Bytes), humanize.Comma(k.Files)})
+		row(kidKind, name, ops.HumanBytes(k.Bytes), humanize.Comma(k.Files))
 	}
 	if end < len(r.kids) {
-		sub = append(sub, []string{"", fmt.Sprintf("↓ %d more", len(r.kids)-end), "", ""})
+		row('d', fmt.Sprintf("  ↓ %d more", len(r.kids)-end), "", "")
 	}
 	if own := r.res.Files - kf; own > 0 {
-		sub = append(sub, []string{"", "(files directly in it)", ops.HumanBytes(r.res.Bytes - kb), humanize.Comma(own)})
+		row('d', "  (files directly in it)", ops.HumanBytes(r.res.Bytes-kb), humanize.Comma(own))
 	}
-	pathW := 30
-	for _, k := range r.kids {
-		pathW = max(pathW, len([]rune(filepath.Base(k.Path)))+1)
-	}
-	for _, e := range r.excluded[:exclRows] {
-		pathW = max(pathW, len([]rune(relTo(r.path, e.Path)))+1)
-	}
-	pathW = max(min(pathW, w-14-12-10-34), 24)
-	lines = append(lines, "")
-	if len(r.kids) == 0 && len(sub) == 0 {
-		add("folders", sDim.Render("none"))
-	} else {
-		add("folders", fmt.Sprintf("%d", len(r.kids)))
-		style := sOK // green: backed up
-		if r.excl != nil {
-			style = sFail // red: left out, like the excluded list
-		}
-		lines = append(lines, listTable(w, pathW, []string{"", "NAME", "SIZE", "FILES"}, sub, style))
-	}
-
-	lines = append(lines, "")
-	if r.excl != nil {
-		// everything in here is left out: no second list
-	} else if len(r.excluded) == 0 {
-		add("excluded", sDim.Render("nothing in here"))
-	} else {
-		var b int64
-		partial := false
-		for _, e := range r.excluded {
-			b += e.bytes
-			partial = partial || e.partial
-		}
+	r.exclShown = exclRows
+	if exclRows > 0 {
+		var eb, ef int64
 		at := ""
-		if partial {
-			at = "at least "
+		for _, e := range r.excluded {
+			eb, ef = eb+e.bytes, ef+e.files
+			if e.partial {
+				at = "≥"
+			}
 		}
-		add("excluded", fmt.Sprintf("%s items, %s%s", humanize.Comma(r.res.ExcludedCount), at, ops.HumanBytes(b)))
-		var out [][]string
-		r.exclShown = exclRows
+		row('h', "excluded", at+ops.HumanBytes(eb), at+humanize.Comma(ef))
 		for j, e := range r.excluded[:exclRows] {
 			size, files := ops.HumanBytes(e.bytes), humanize.Comma(e.files)
 			if e.partial {
@@ -310,12 +278,39 @@ func (v *statusView) reportView(m *model) string {
 			if r.cursor == len(r.kids)+j {
 				p = "▌ " + strings.TrimPrefix(p, "  ")
 			}
-			out = append(out, []string{"", p, size, files, e.Reason + sDim.Render("  ← ") + originLabel(e.Origin, r.set, set)})
+			row('x', p, size, files) // why: in its own report (enter)
 		}
 		if more := len(r.excluded) - exclRows; more > 0 {
-			out = append(out, []string{"", fmt.Sprintf("+ %d more folders", more), "", "", ""})
+			row('d', fmt.Sprintf("  + %d more", more), "", "")
 		}
-		lines = append(lines, listTable(w, pathW, []string{"", "PATH", "SIZE", "FILES", "EXCLUDED BY"}, out, sFail))
+	}
+	if len(rows) == 1 {
+		lines = append(lines, sDim.Render("no folders in here"))
+	} else {
+		pathW := 30
+		for _, c := range rows {
+			pathW = max(pathW, len([]rune(c[0]))+1)
+		}
+		pathW = max(min(pathW, w-26, 60), 24)
+		lines = append(lines, sectionHead("paths", "", w), groupList(pathW, rows, kinds))
+	}
+	return v.reportEnd(m, r, set, lines)
+}
+
+// reportEnd adds the folder's rules and last backup, then frames it all.
+func (v *statusView) reportEnd(m *model, r *pathReport, set *cfg.Set, lines []string) string {
+	add := func(k, val string) { lines = append(lines, sDim.Render(cell(k, 14))+val) }
+	if r.excl == nil {
+		if r.policy != nil {
+			add(".backup.json", "here: "+r.policy.Summary())
+		} else {
+			add(".backup.json", sDim.Render("none here; press p to add rules for this folder"))
+		}
+		if set != nil {
+			if run := lastRun(m, r.set); run != "" {
+				add("last backup", run)
+			}
+		}
 	}
 	return sBox.Width(m.w-4).Render(strings.Join(lines, "\n")) + "\n " + v.reportHelp()
 }
@@ -332,9 +327,9 @@ func (v *statusView) reportHelp() string {
 func ruleWhere(origin, setName string) string {
 	switch origin {
 	case "global":
-		return "the global excludes in " + tilde(cfg.Path()) + sDim.Render(" (every set)")
+		return "global excludes" + sDim.Render(" (every set) | "+tilde(cfg.Path()))
 	case "set":
-		return "the excludes of set " + setName + " in " + tilde(cfg.Path())
+		return "excludes of set " + setName + sDim.Render(" | "+tilde(cfg.Path()))
 	case "":
 		return "a built-in rule"
 	}

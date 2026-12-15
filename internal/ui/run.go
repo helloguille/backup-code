@@ -43,10 +43,11 @@ const (
 	tabStatus = iota
 	tabSnapshots
 	tabDisks
+	tabLog
 	tabAssistant
 )
 
-var tabNames = []string{"Overview", "Snapshots", "Disks", "Assistant"}
+var tabNames = []string{"Overview", "Snapshots", "Disks", "Log", "Assistant"}
 
 type model struct {
 	ctx    context.Context
@@ -64,6 +65,7 @@ type model struct {
 	queue  []assistant.Job
 	job    *runningJob
 	joblog []string
+	logs   logView
 	flash  string
 	wiz    *volWizard // disk registration, shown over the current tab
 
@@ -216,6 +218,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.flash = "queued " + jobLabel(assistant.Job(msg))
 		return m, nil
 	case jobLogMsg:
+		ops.Journal("dashboard", "%s", string(msg))
+		m.logs.dirty = true
 		m.joblog = append(m.joblog, time.Now().Format("15:04:05 ")+string(msg))
 		if len(m.joblog) > 200 {
 			m.joblog = m.joblog[len(m.joblog)-200:]
@@ -229,6 +233,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			line += sOK.Render("done") + " " + msg.msg
 		}
 		m.joblog = append(m.joblog, time.Now().Format("15:04:05 ")+line)
+		ops.Journal("dashboard", "%s", line)
+		m.logs.dirty = true
 		m.flash = line
 		m.job = nil
 		m.reload()
@@ -263,12 +269,12 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.chat.update(m, msg)
 	case approvalMsg, questionMsg:
 		return m, m.chat.update(m, msg) // the footer shows it until decided
-	case browseDirMsg, folderSizeMsg, restorePlanMsg, restoreDoneMsg, snapsLoadedMsg, diffLoadedMsg:
+	case browseDirMsg, folderSizeMsg, restorePlanMsg, restoreDoneMsg, snapsLoadedMsg, snapOpenMsg, diffLoadedMsg:
 		return m, m.snaps.update(m, msg) // arrive whichever tab is open
 	case replyMsg:
 		c := m.chat.update(m, msg)
 		if m.tab != tabAssistant {
-			m.flash = sOK.Render("● the assistant answered, press 4")
+			m.flash = sOK.Render("● the assistant answered, press 5")
 		}
 		return m, c
 	}
@@ -279,6 +285,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		c = m.status.update(m, msg)
 	case tabSnapshots:
 		c = m.snaps.update(m, msg)
+	case tabLog:
+		c = m.logs.update(m, msg)
 	case tabAssistant:
 		c = m.chat.update(m, msg)
 	}
@@ -303,7 +311,7 @@ func (m *model) globalKey(k tea.KeyMsg) (tea.Cmd, bool) {
 		return nil, false
 	}
 	switch k.String() {
-	case "1", "2", "3", "4":
+	case "1", "2", "3", "4", "5":
 		return m.switchTab(int(k.String()[0] - '1')), true
 	case "x":
 		if m.job != nil {
@@ -322,6 +330,8 @@ func (m *model) switchTab(t int) tea.Cmd {
 		return m.snaps.activate(m)
 	case tabDisks:
 		return m.openDisks()
+	case tabLog:
+		m.logs.load(m)
 	case tabAssistant:
 		return m.chat.input.Focus()
 	}
@@ -447,6 +457,8 @@ func (m *model) tabView() string {
 		if m.wiz != nil {
 			body = "\n " + strings.ReplaceAll(m.wiz.view(m.w-2), "\n", "\n ")
 		}
+	case tabLog:
+		body = m.logs.view(m)
 	case tabAssistant:
 		body = m.chat.view(m)
 	}
@@ -465,27 +477,26 @@ func (m *model) footer() string {
 	return left + strings.Repeat(" ", max(room-lipgloss.Width(left), 0)) + right + " "
 }
 
-// autoBadge: a pulsing dot while the hourly job runs.
+// autoBadge is the footer's copy of Overview's automatic-backups label,
+// with a slow pulse in front while the job runs.
 func (m *model) autoBadge() string {
-	now := time.Now()
-	switch {
-	case m.autoAt.IsZero():
+	if m.autoAt.IsZero() {
 		return ""
-	case m.auto.Installed && m.auto.Loaded && (m.auto.LastCheck.IsZero() || m.auto.Running(now)):
-		pulse := []string{"∙", "•", "●", "•"}[m.frame%4]
-		return sOK.Render(pulse) + sDim.Render(" automatic backups on")
-	case m.auto.Installed:
-		return sWarn.Render("● automatic backups not running") + sDim.Render(" (S in Overview)")
 	}
-	return sWarn.Render("○ automatic backups off") + sDim.Render(" (S in Overview)")
+	now := time.Now()
+	pulse := " "
+	if m.auto.Installed && m.auto.Loaded && (m.auto.LastCheck.IsZero() || m.auto.Running(now)) {
+		pulse = sOK.Render([]string{"∙", "•", "●", "•"}[m.frame%4])
+	}
+	return pulse + " " + autoBadgeOf(m.auto, now)
 }
 
 func (m *model) footerLeft() string {
 	if m.chat.approval != nil && m.tab != tabAssistant {
-		return " " + sWarn.Render("● the assistant is waiting for your approval, press 4")
+		return " " + sWarn.Render("● the assistant is waiting for your approval, press 5")
 	}
 	if m.chat.question != nil && m.tab != tabAssistant {
-		return " " + sWarn.Render("● the assistant has a question for you, press 4")
+		return " " + sWarn.Render("● the assistant has a question for you, press 5")
 	}
 	if m.job != nil {
 		el := time.Since(m.job.start).Round(time.Second)

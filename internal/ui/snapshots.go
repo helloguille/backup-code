@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
@@ -24,7 +25,9 @@ type snapsView struct {
 	diffText string
 	vp       viewport.Model
 
-	browser *snapBrowser // browsing a snapshot's files
+	browser *snapBrowser // the selected snapshot's files, on the right
+	inFiles bool         // the arrows move in the files, not the list
+	openSeq int          // debounces opening while the arrows move
 }
 
 type snapsLoadedMsg struct {
@@ -78,9 +81,17 @@ func (v *snapsView) update(m *model, msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case snapsLoadedMsg:
 		v.loading, v.loaded, v.list, v.err = false, msg.storage, msg.list, msg.err
-		return nil
+		v.cursor = min(v.cursor, max(len(v.list)-1, 0))
+		return v.reopen(m, 0)
+	case snapOpenMsg:
+		if msg.seq != v.openSeq || len(v.list) == 0 {
+			return nil
+		}
+		var c tea.Cmd
+		v.browser, c = openBrowser(m, v.loaded, v.list[v.cursor], v.list)
+		return c
 	case browseDirMsg:
-		if v.browser != nil {
+		if v.browser != nil && msg.b == v.browser {
 			return v.browser.got(m, msg)
 		}
 		return nil
@@ -113,11 +124,14 @@ func (v *snapsView) update(m *model, msg tea.Msg) tea.Cmd {
 		v.vp.GotoTop()
 		return nil
 	case tea.KeyMsg:
-		if b := v.browser; b != nil {
+		if b := v.browser; b != nil && v.inFiles {
+			if msg.String() == "esc" && b.restore == nil { // straight back to the list
+				v.inFiles, b.focus = false, false
+				return nil
+			}
 			c, done := b.update(m, msg.String())
-			if done {
-				b.close()
-				v.browser = nil
+			if done { // back past the top: to the list, the files stay
+				v.inFiles, b.focus = false, false
 			}
 			return c
 		}
@@ -132,32 +146,31 @@ func (v *snapsView) update(m *model, msg tea.Msg) tea.Cmd {
 			return c
 		}
 		switch msg.String() {
-		case "left", "h":
-			v.storage--
-			v.loaded = ""
-			return v.activate(m)
-		case "right", "l":
+		case "s": // next storage
 			v.storage++
 			v.loaded = ""
 			return v.activate(m)
 		case "up", "k":
 			if v.cursor > 0 {
 				v.cursor--
+				return v.reopen(m, 200*time.Millisecond)
 			}
 		case "down", "j":
 			if v.cursor < len(v.list)-1 {
 				v.cursor++
+				return v.reopen(m, 200*time.Millisecond)
 			}
 		case "r":
 			v.loaded = ""
 			return v.activate(m)
-		case "enter":
+		case "enter", "right", "l":
 			if len(v.list) == 0 {
 				return nil
 			}
-			var c tea.Cmd
-			v.browser, c = openBrowser(m, v.loaded, v.list[v.cursor], v.list)
-			return c
+			if v.browser != nil { // first the snapshot itself, then its files
+				v.inFiles, v.browser.focus, v.browser.atHead = true, true, true
+			}
+			return nil
 		case "d":
 			if len(v.list) == 0 {
 				return nil
@@ -232,9 +245,6 @@ func (v *snapsView) view(m *model) string {
 	if m.cfg == nil {
 		return "\n " + sDim.Render("no config")
 	}
-	if v.browser != nil {
-		return "\n" + v.browser.view(m)
-	}
 	if v.diffing {
 		return lipgloss.NewStyle().PaddingLeft(1).Render(v.vp.View()) + "\n " + help("↑↓", "scroll", "esc", "back")
 	}
@@ -251,35 +261,80 @@ func (v *snapsView) view(m *model) string {
 	switch {
 	case v.loading:
 		b.WriteString(" " + m.spin.View() + sDim.Render(" opening repository…"))
+		return b.String()
 	case v.err != nil:
 		b.WriteString(" " + sFail.Render(v.err.Error()))
+		return b.String()
 	case len(v.list) == 0:
 		b.WriteString(" " + sDim.Render("no snapshots yet"))
-	default:
-		w := m.w - 2
-		b.WriteString(" " + sHeader.Render(cell("ID", 10)+cell("TIME", 18)+cell("SET", 14)+cell("FILES", 9)+cell("SIZE", 11)+"STORED") + "\n")
-		height := m.bodyHeight() - 7
-		start := 0
-		if v.cursor >= height {
-			start = v.cursor - height + 1
-		}
-		for i := start; i < len(v.list) && i < start+height; i++ {
-			sn := v.list[i]
-			files, size, added := "", "", ""
-			if s := sn.Summary; s != nil {
-				files, size, added = fmt.Sprint(s.TotalFiles), ops.HumanBytes(s.TotalBytes), "+"+ops.HumanBytes(s.BytesAdded)
-				if len(s.Warnings) > 0 {
-					added += sWarn.Render(fmt.Sprintf("  %d warnings", len(s.Warnings)))
-				}
-			}
-			line := cell(sAccent.Render(sn.ID().Str()), 10) + cell(sn.Time.Local().Format("2006-01-02 15:04"), 18) + cell(sBold.Render(sn.Set), 14) +
-				cell(files, 9) + cell(size, 11) + sDim.Render(added)
-			if i == v.cursor {
-				line = sSelected.Render(cell(line, w))
-			}
-			b.WriteString(" " + line + "\n")
+		return b.String()
+	}
+
+	// Left: the snapshots by date. Right: the selected one, or its files.
+	w := m.w - 2
+	// Each row: set and how long ago.
+	now := time.Now()
+	setW, agoW := 0, 0
+	for _, sn := range v.list {
+		setW = max(setW, len([]rune(sn.Set)))
+		agoW = max(agoW, len([]rune(Ago(now, sn.Time))))
+	}
+	inner := listInner(m.cfg) // the same width as the Overview's sets column
+	leftW := inner + 4
+	height := m.bodyHeight() - 7
+	start := 0
+	if v.cursor >= height {
+		start = v.cursor - height + 1
+	}
+	var left []string
+	for i := start; i < len(v.list) && i < start+height; i++ {
+		sn := v.list[i]
+		set, ago := cell(sn.Set, setW), Ago(now, sn.Time) // the ID is in the panel's title
+		text := " " + set + "  " + ago
+		text += strings.Repeat(" ", max(inner-1-lipgloss.Width(text), 0))
+		switch {
+		case i == v.cursor && !v.inFiles:
+			left = append(left, sAccent.Render("▌")+selRow.Render(text))
+		case i == v.cursor: // browsing its files: a quiet mark
+			left = append(left, " "+selIdle.Render(text))
+		default:
+			left = append(left, "  "+set+"  "+sDim.Render(ago))
 		}
 	}
-	b.WriteString("\n\n " + help("←→", "storage", "↑↓", "select", "enter", "browse files", "d", "list of changes", "r", "refresh"))
+	rw := w - leftW - 1 - 6
+	var right string
+	if v.browser != nil {
+		right = v.browser.view(m, rw)
+	} else {
+		right = m.spin.View() + sDim.Render(" opening the snapshot…")
+	}
+	right = sBox.Width(rw + 4).Height(height).Render(right)
+	frame := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(cFaint).Padding(0, 1)
+	leftCol := frame.Width(leftW - 2).Height(lipgloss.Height(right) - 2).Render(strings.Join(left, "\n"))
+	leftCol = titledTop(leftCol, "snapshots")
+	b.WriteString(indent(lipgloss.JoinHorizontal(lipgloss.Top, leftCol, " ", right), " ") + "\n")
+	if v.browser != nil && v.inFiles {
+		b.WriteString(" " + v.browser.help())
+	} else {
+		b.WriteString(" " + help("↑↓", "select", "enter/→", "into its files", "s", "next storage", "d", "list of changes", "r", "refresh"))
+	}
 	return b.String()
+}
+
+type snapOpenMsg struct{ seq int }
+
+// reopen shows the selected snapshot's files after a pause, so moving
+// through the list does not open each snapshot on the way.
+func (v *snapsView) reopen(m *model, after time.Duration) tea.Cmd {
+	v.browser.close()
+	v.browser, v.inFiles = nil, false
+	v.openSeq++
+	if len(v.list) == 0 {
+		return nil
+	}
+	seq := v.openSeq
+	if after == 0 {
+		return func() tea.Msg { return snapOpenMsg{seq} }
+	}
+	return tea.Tick(after, func(time.Time) tea.Msg { return snapOpenMsg{seq} })
 }

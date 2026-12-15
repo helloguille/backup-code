@@ -56,3 +56,54 @@ func TestWithPolicy(t *testing.T) {
 		t.Error("invalid glob accepted")
 	}
 }
+
+// TestGitignore follows the examples of https://git-scm.com/docs/gitignore.
+func TestGitignore(t *testing.T) {
+	r, err := New([]string{"/r"}, []string{
+		"# a comment", "", "*.log", "!keep.log", "doc/frotz/", "foo/**", "!foo/keep",
+		"a/**/b", "**/cache", "x?y", "[ab]c", "[!z]q", `\#hash`, `\!bang`, "trail   ",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		path string
+		dir  bool
+		want bool
+	}{
+		{"/r/x.log", false, true},
+		{"/r/sub/keep.log", false, false}, // ! includes it again
+		{"/r/doc/frotz", true, true},
+		{"/r/a/doc/frotz", true, false}, // a middle slash anchors
+		{"/r/foo", true, false},         // foo/** is the inside, not foo
+		{"/r/foo/x", false, true},
+		{"/r/foo/keep", false, false},
+		{"/r/a/b", true, true}, // ** matches zero folders
+		{"/r/a/x/y/b", true, true},
+		{"/r/deep/er/cache", true, true},
+		{"/r/xzy", false, true},
+		{"/r/x/y", false, false}, // ? never matches /
+		{"/r/ac", false, true},
+		{"/r/zq", false, false},
+		{"/r/aq", false, true},
+		{"/r/#hash", false, true},
+		{"/r/!bang", false, true},
+		{"/r/trail", false, true}, // trailing spaces ignored
+	}
+	for _, c := range cases {
+		if got, _ := r.Excluded(c.path, c.dir, 0); got != c.want {
+			t.Errorf("%s (dir=%v): excluded=%v, want %v", c.path, c.dir, got, c.want)
+		}
+	}
+	// A .backup.json can include again what the set left out.
+	p, _ := r.With("/r/logs", []string{"!*.log"}, "")
+	if ex, _ := p.Excluded("/r/logs/app.log", false, 0); ex {
+		t.Error("a .backup.json ! should win over the set's pattern")
+	}
+	if ex, _ := r.Excluded("/r/other/app.log", false, 0); !ex {
+		t.Error("the ! must apply only below its folder")
+	}
+	if Validate("# note") != nil || Validate("!x") != nil || Validate("!") == nil {
+		t.Error("Validate: comments and ! patterns")
+	}
+}

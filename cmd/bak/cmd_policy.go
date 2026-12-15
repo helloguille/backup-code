@@ -51,7 +51,7 @@ it is backed up:
 	show := &cobra.Command{
 		Use:   "show <folder>",
 		Short: "Print a folder's policy",
-		Args:  cobra.ExactArgs(1),
+		Args:  needArgs(1, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			p, err := cfg.LoadPolicy(expand(args[0]))
 			if err != nil {
@@ -68,7 +68,7 @@ it is backed up:
 	edit := &cobra.Command{
 		Use:   "edit <folder>",
 		Short: "Create or edit a folder's .backup.json in $EDITOR, then validate it",
-		Args:  cobra.ExactArgs(1),
+		Args:  needArgs(1, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			p := filepath.Join(expand(args[0]), cfg.PolicyFile)
 			if _, err := os.Stat(p); os.IsNotExist(err) {

@@ -1,12 +1,20 @@
 // Package filter decides which paths are left out of a backup.
 //
-// Pattern syntax is gitignore-like:
+// Patterns follow .gitignore (https://git-scm.com/docs/gitignore), with the
+// include root, or the folder of a .backup.json, in place of the repository:
 //
 //	name        any file or folder called name, at any depth
 //	name/       only folders called name
-//	*.log       globs; ** matches across folders
-//	/a/b, a/b   anchored at the include root (or at the .backup.json folder)
-//	~/x/y       an absolute path
+//	*.log ?  [a-z] [!a-z]   globs; * and ? never match /
+//	**/x  a/**  a/**/b      any number of folders
+//	/a/b, a/b   a slash at the start or in the middle anchors the pattern
+//	!pattern    includes again what an earlier pattern left out; the last
+//	            matching pattern wins. As in git, nothing inside a folder that
+//	            is left out can be included again.
+//	# text      a comment; \# and \! for names that start with them
+//	trailing spaces are ignored unless escaped with \
+//
+// One addition: ~/x/y is an absolute path in the home folder.
 package filter
 
 import (
@@ -24,21 +32,45 @@ type pattern struct {
 	glob     string
 	dirOnly  bool
 	anchored bool
+	negate   bool // !pattern: included again
 	src      string
 	origin   string // where the pattern was written: "global", "set" or a .backup.json path
 }
 
 // Validate reports whether raw is a usable pattern.
 func Validate(raw string) error {
+	if comment(raw) && strings.TrimSpace(raw) != "" {
+		return nil
+	}
 	_, err := compile("/", raw)
 	return err
 }
 
+// comment reports whether raw is a comment or blank, which gitignore skips.
+func comment(raw string) bool {
+	t := strings.TrimSpace(raw)
+	return t == "" || strings.HasPrefix(t, "#")
+}
+
+// trimTrailing removes trailing spaces unless the last one is escaped.
+func trimTrailing(s string) string {
+	for strings.HasSuffix(s, " ") && !strings.HasSuffix(s, "\\ ") {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
 func compile(base, raw string) (pattern, error) {
 	p := pattern{base: filepath.ToSlash(base), src: raw}
-	s := strings.TrimSpace(raw)
-	if s == "" {
+	s := trimTrailing(raw)
+	if strings.TrimSpace(s) == "" {
 		return p, fmt.Errorf("empty exclude pattern")
+	}
+	switch {
+	case strings.HasPrefix(s, "!"):
+		p.negate, s = true, s[1:]
+	case strings.HasPrefix(s, `\!`), strings.HasPrefix(s, `\#`):
+		s = s[1:]
 	}
 	if strings.HasSuffix(s, "/") {
 		p.dirOnly = true
@@ -52,7 +84,7 @@ func compile(base, raw string) (pattern, error) {
 	case strings.Contains(s, "/"):
 		p.anchored = true
 	}
-	if !doublestar.ValidatePattern(s) {
+	if s == "" || !doublestar.ValidatePattern(s) {
 		return p, fmt.Errorf("bad exclude pattern %q", raw)
 	}
 	p.glob = s
@@ -68,19 +100,25 @@ func (p pattern) match(abs, name string, isDir bool) bool {
 		if !Within(abs, p.base) {
 			return false
 		}
-		ok, _ := doublestar.Match(p.glob, name)
-		return ok
+		return globMatch(p.glob, name)
 	case p.base == "":
-		ok, _ := doublestar.Match(p.glob, abs)
-		return ok
+		return globMatch(p.glob, abs)
 	default:
 		rel, ok := rel(abs, p.base)
-		if !ok {
+		return ok && globMatch(p.glob, rel)
+	}
+}
+
+// globMatch is doublestar's match with gitignore's reading of a trailing
+// "/**": everything inside the folder, not the folder itself.
+func globMatch(glob, path string) bool {
+	if dir, ok := strings.CutSuffix(glob, "/**"); ok {
+		if m, _ := doublestar.Match(dir, path); m {
 			return false
 		}
-		m, _ := doublestar.Match(p.glob, rel)
-		return m
 	}
+	m, _ := doublestar.Match(glob, path)
+	return m
 }
 
 // Within reports whether abs is base or below it.
@@ -139,6 +177,9 @@ func NewLists(roots []string, lists ...List) (*Rules, error) {
 	for _, root := range roots {
 		for _, list := range lists {
 			for _, raw := range list.Patterns {
+				if comment(raw) {
+					continue
+				}
 				p, err := compile(root, raw)
 				if err != nil {
 					return nil, err
@@ -159,6 +200,9 @@ func (r *Rules) With(dir string, excludes []string, maxSize string) (*Rules, err
 	n := &Rules{pats: slices.Clone(r.pats), maxSize: r.maxSize, maxOrigin: r.maxOrigin, noPolicies: r.noPolicies}
 	origin := filepath.Join(dir, ".backup.json")
 	for _, raw := range excludes {
+		if comment(raw) {
+			continue
+		}
 		p, err := compile(dir, raw)
 		if err != nil {
 			return nil, err
@@ -187,8 +231,13 @@ func (r *Rules) Excluded(abs string, isDir bool, size int64) (bool, string) {
 func (r *Rules) Why(abs string, isDir bool, size int64) (ok bool, rule, origin string) {
 	name := filepath.Base(abs)
 	abs = filepath.ToSlash(abs) // patterns and bases use / on every system
-	for _, p := range r.pats {
-		if p.match(abs, name, isDir) {
+	// The last matching pattern decides, as in .gitignore: global, then the
+	// set's, then .backup.json files from the outermost folder inwards.
+	for i := len(r.pats) - 1; i >= 0; i-- {
+		if p := r.pats[i]; p.match(abs, name, isDir) {
+			if p.negate {
+				break // included again
+			}
 			return true, p.src, p.origin
 		}
 	}

@@ -25,7 +25,7 @@ or the Secret Service on Linux (service "bak", account = storage name).
 
 Keep a copy of the password somewhere safe, such as a password manager:
 without it the backups cannot be decrypted by anyone, including you.`,
-		Args: cobra.ExactArgs(1),
+		Args: needArgs(1, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := loadConfig()
 			if err != nil {

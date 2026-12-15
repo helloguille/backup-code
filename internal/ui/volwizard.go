@@ -206,7 +206,7 @@ func (w *volWizard) keyPick(k tea.KeyMsg) tea.Cmd {
 		if w.cursor < len(w.disks)-1 {
 			w.cursor++
 		}
-	case " ", "x", "m":
+	case "m":
 		if len(w.disks) > 0 {
 			d := &w.disks[w.cursor]
 			switch {
@@ -490,9 +490,9 @@ func (w *volWizard) view(width int) string {
 			b.WriteString("  " + line + "\n")
 		}
 		if w.inTab {
-			b.WriteString("\n " + help("↑↓", "move", "space", "back up to it", "m", "it holds backups", "enter", "register"))
+			b.WriteString("\n " + help("↑↓", "move", "enter", "register", "m", "it holds backups"))
 		} else {
-			b.WriteString("\n " + help("↑↓", "move", "space", "back up to it", "m", "it holds backups", "enter", "register", "esc", "close"))
+			b.WriteString("\n " + help("↑↓", "move", "enter", "register", "m", "it holds backups", "esc", "close"))
 		}
 	case stepForm:
 		f := w.forms[w.form]

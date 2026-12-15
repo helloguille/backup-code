@@ -31,6 +31,7 @@ func init() {
 				return err
 			}
 			if due {
+				logSource = "auto"
 				return ops.RunDue(cmd.Context(), c, logf)
 			}
 			sets := args

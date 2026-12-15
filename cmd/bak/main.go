@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/helloguille/bak/internal/ops"
 	"os"
 	"os/signal"
 	"syscall"
@@ -47,7 +48,12 @@ func main() {
 
 func loadConfig() (*cfg.Config, error) { return cfg.Load() }
 
-// printf writes a progress line with a timestamp.
+// logSource names who runs this command in the journal: "auto" for the
+// hourly job, "cli" otherwise.
+var logSource = "cli"
+
+// logf writes a progress line with a timestamp, and to the journal.
 func logf(format string, args ...any) {
 	fmt.Printf("%s  %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(format, args...))
+	ops.Journal(logSource, format, args...)
 }

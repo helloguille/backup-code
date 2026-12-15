@@ -9,10 +9,10 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/dustin/go-humanize"
 
@@ -26,6 +26,8 @@ import (
 // browser, each entry marked against the previous snapshot of the same set
 // (+ new, ~ changed, − removed), and restore any file or folder.
 type snapBrowser struct {
+	mu       sync.Mutex // repo and closed: the opening runs in the background
+	closed   bool
 	storage  string
 	sn, prev *bak.Snapshot
 	repo     *repository.Repository
@@ -34,6 +36,8 @@ type snapBrowser struct {
 	loading  bool
 	err      error
 	restore  *restoreMenu
+	focus    bool                // the arrows are in here (not in the snapshot list)
+	atHead   bool                // the title line is selected: the whole snapshot
 	sizes    map[string][2]int64 // folder path → bytes, files (counted in the background)
 }
 
@@ -95,11 +99,13 @@ type browseEntry struct {
 }
 
 type browseDirMsg struct {
+	b    *snapBrowser // the browser it is for: an older one's answers are dropped
 	dirs []*browseDir // opened folders, outermost first
 	err  error
 }
 
 type restoreMenu struct {
+	whole   bool // the whole snapshot, not one file or folder
 	entry   browseEntry
 	path    string // snapshot path of the entry
 	cursor  int    // index in options()
@@ -182,9 +188,16 @@ func openBrowser(m *model, storage string, sn *bak.Snapshot, list bak.Snapshots)
 	return b, func() tea.Msg {
 		repo, err := ops.Open(ctx, c, storage)
 		if err != nil {
-			return browseDirMsg{err: err}
+			return browseDirMsg{b: b, err: err}
+		}
+		b.mu.Lock()
+		if b.closed { // the selection moved on while it opened
+			b.mu.Unlock()
+			repo.Close()
+			return nil
 		}
 		b.repo = repo
+		b.mu.Unlock()
 		// Start where the set's folders are: skip single-folder chains
 		// (/ → Users → me) down to the first folder with a choice.
 		p := "/"
@@ -192,11 +205,11 @@ func openBrowser(m *model, storage string, sn *bak.Snapshot, list bak.Snapshots)
 		for {
 			d, err := b.load(ctx, p)
 			if err != nil {
-				return browseDirMsg{err: err}
+				return browseDirMsg{b: b, err: err}
 			}
 			chain = append(chain, d)
 			if len(d.entries) != 1 || d.entries[0].node.Type != bak.NodeDir {
-				return browseDirMsg{dirs: chain}
+				return browseDirMsg{b: b, dirs: chain}
 			}
 			p = path.Join(p, d.entries[0].node.Name)
 		}
@@ -204,8 +217,15 @@ func openBrowser(m *model, storage string, sn *bak.Snapshot, list bak.Snapshots)
 }
 
 func (b *snapBrowser) close() {
-	if b != nil && b.repo != nil {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.closed = true
+	if b.repo != nil {
 		b.repo.Close()
+		b.repo = nil
 	}
 }
 
@@ -333,6 +353,17 @@ func (b *snapBrowser) update(m *model, k string) (tea.Cmd, bool) {
 	}
 	d := b.dir()
 	vis := b.visible()
+	if b.atHead { // the whole snapshot is selected
+		switch k {
+		case "esc", "left", "h", "backspace":
+			return nil, true
+		case "down", "j":
+			b.atHead = false
+		case "R":
+			return b.restoreWhole(m), false
+		}
+		return nil, false
+	}
 	switch k {
 	case "esc", "left", "h", "backspace":
 		if len(b.stack) <= 1 {
@@ -340,6 +371,9 @@ func (b *snapBrowser) update(m *model, k string) (tea.Cmd, bool) {
 		}
 		b.stack = b.stack[:len(b.stack)-1]
 	case "up", "k":
+		if d.cursor == 0 {
+			b.atHead = true // up to the snapshot itself
+		}
 		d.cursor = max(d.cursor-1, 0)
 	case "down", "j":
 		d.cursor = min(d.cursor+1, max(len(vis)-1, 0))
@@ -359,9 +393,9 @@ func (b *snapBrowser) update(m *model, k string) (tea.Cmd, bool) {
 		return func() tea.Msg {
 			nd, err := b.load(ctx, p)
 			if err != nil {
-				return browseDirMsg{err: err}
+				return browseDirMsg{b: b, err: err}
 			}
-			return browseDirMsg{dirs: []*browseDir{nd}}
+			return browseDirMsg{b: b, dirs: []*browseDir{nd}}
 		}, false
 	case "R":
 		if d.cursor < len(vis) {
@@ -377,6 +411,29 @@ func (b *snapBrowser) update(m *model, k string) (tea.Cmd, bool) {
 		}
 	}
 	return nil, false
+}
+
+// restoreWhole opens the restore menu for everything in the snapshot.
+func (b *snapBrowser) restoreWhole(m *model) tea.Cmd {
+	home, _ := os.UserHomeDir()
+	dl := filepath.Join(home, "Downloads")
+	if _, err := os.Stat(dl); err != nil {
+		dl = home
+	}
+	tree := b.sn.Tree
+	b.restore = &restoreMenu{whole: true, path: "/",
+		entry:  browseEntry{node: &bak.Node{Type: bak.NodeDir, Subtree: &tree}},
+		newDir: filepath.Join(dl, fmt.Sprintf("bak-restore-%s-%s", b.sn.Set, b.sn.Time.Local().Format("20060102-1504")))}
+	return b.planRestore(m.ctx, b.restore)
+}
+
+// snapPaths names what a snapshot holds: its include paths.
+func snapPaths(sn *bak.Snapshot) string {
+	var ps []string
+	for _, p := range sn.Paths {
+		ps = append(ps, tilde(bak.LocalPath(p)))
+	}
+	return strings.Join(ps, ", ")
 }
 
 // snOf is the snapshot an entry comes from (removed ones: the previous).
@@ -417,7 +474,11 @@ func (b *snapBrowser) restoreKey(m *model, k string) tea.Cmd {
 			stamp := ".before-restore-" + time.Now().Format("20060102-1504")
 			if target == "/" {
 				if len(plan.replace) == 0 && plan.newFiles == 0 {
-					return restoreDoneMsg{text: tilde(bak.LocalPath(p)) + " is already the same as in the snapshot; nothing changed"}
+					what := tilde(bak.LocalPath(p))
+					if r.whole {
+						what = snapPaths(sn)
+					}
+					return restoreDoneMsg{text: what + " is already the same as in the snapshot; nothing changed"}
 				}
 				// Keep every current version that would be replaced.
 				for _, f := range plan.replace {
@@ -431,6 +492,15 @@ func (b *snapBrowser) restoreKey(m *model, k string) tea.Cmd {
 				return restoreDoneMsg{err: err}
 			}
 			where := bak.LocalPath(p)
+			if r.whole { // full paths, in place or under the new folder
+				text := fmt.Sprintf("restored the %s snapshot (%s files, %s)", sn.Set, humanize.Comma(st.Files.Load()), ops.HumanBytes(st.Bytes.Load()))
+				if target != "/" {
+					text += " to " + tilde(target)
+				} else if kept > 0 {
+					text += " | " + plural(kept, "previous version", "previous versions") + " kept as <name>" + stamp
+				}
+				return restoreDoneMsg{text: text}
+			}
 			if target == "/" {
 				text := fmt.Sprintf("restored %s (%s)", tilde(where), ops.HumanBytes(st.Bytes.Load()))
 				if n := st.Files.Load(); n != 1 {
@@ -469,20 +539,20 @@ func (b *snapBrowser) restoreKey(m *model, k string) tea.Cmd {
 	return nil
 }
 
-func (b *snapBrowser) view(m *model) string {
-	w := m.w - 4
+// view draws the browser w columns wide; help gives its key line.
+func (b *snapBrowser) view(m *model, w int) string {
 	var lines []string
-	title := sBold.Render(b.sn.Set) + sDim.Render("  snapshot "+b.sn.ID().Str()+"  ") + b.sn.Time.Local().Format("2006-01-02 15:04") +
-		sDim.Render(" ("+Ago(time.Now(), b.sn.Time)+")")
-	if b.prev != nil {
-		title += sDim.Render("   changes vs " + b.prev.Time.Local().Format("2006-01-02 15:04"))
-	} else {
-		title += sDim.Render("   first snapshot of this set: no changes to compare")
-	}
-	lines = append(lines, title)
+	// One line: set, date, and the snapshot's size.
+	info := Ago(time.Now(), b.sn.Time)
 	if s := b.sn.Summary; s != nil {
-		lines = append(lines, sDim.Render(fmt.Sprintf("%s files | %s | from %s", humanize.Comma(s.TotalFiles), ops.HumanBytes(s.TotalBytes), b.sn.Hostname)))
+		info += fmt.Sprintf(" | %s files | %s", humanize.Comma(s.TotalFiles), ops.HumanBytes(s.TotalBytes))
 	}
+	if b.prev != nil { // what the change marks compare with
+		info += " | vs " + b.prev.Time.Local().Format("01-02 15:04")
+	}
+	info += " | " + b.sn.ID().Str()
+	head := sKey.Render(b.sn.Set) + "  " + b.sn.Time.Local().Format("2006-01-02 15:04") + sDim.Render("  "+info)
+	lines = append(lines, head)
 	d := b.dir()
 	switch {
 	case b.err != nil:
@@ -499,6 +569,7 @@ func (b *snapBrowser) view(m *model) string {
 			filter = sWarn.Render("  only changes")
 		}
 		lines = append(lines, sAccent.Render(where)+filter, "")
+
 		vis := b.visible()
 		var counts [3]int
 		for _, e := range d.entries {
@@ -511,13 +582,26 @@ func (b *snapBrowser) view(m *model) string {
 				counts[2]++
 			}
 		}
-		height := m.bodyHeight() - 9
+		height := m.bodyHeight() - 10 // minus the ". (full)" row
 		start := 0
 		if d.cursor >= height {
 			start = d.cursor - height + 1
 		}
-		nameW := min(max(w-60, 24), 70) // keep the columns near the names
+		nameW := min(max(w-46, 16), 70) // keep the columns near the names
 		lines = append(lines, sHeader.Render("    "+cell("NAME", nameW)+cell("SIZE", 12)+cell("FILES", 10)+cell("MODIFIED", 18)))
+		// First row: ". (full)", the whole snapshot, to restore all of it.
+		{
+			size, files := "", ""
+			if sm := b.sn.Summary; sm != nil {
+				size, files = ops.HumanBytes(sm.TotalBytes), humanize.Comma(sm.TotalFiles)
+			}
+			when := b.sn.Time.Local().Format("2006-01-02 15:04")
+			if b.focus && b.atHead {
+				lines = append(lines, sAccent.Render("▌ ")+"  "+selRow.Render(cell(". (full)", nameW)+cell(size, 12)+cell(files, 10)+when))
+			} else {
+				lines = append(lines, "    "+sCode.Render(".")+sDim.Render(cell(" (full)", nameW-1))+cell(size, 12)+cell(files, 10)+sDim.Render(when))
+			}
+		}
 		if len(vis) == 0 {
 			lines = append(lines, sDim.Render("    nothing here"))
 		}
@@ -549,7 +633,7 @@ func (b *snapBrowser) view(m *model) string {
 			}
 			pointer := "  "
 			row := style.Render(cell(name, nameW)) + cell(size, 12) + cell(files, 10) + sDim.Render(e.node.ModTime.Local().Format("2006-01-02 15:04"))
-			if i == d.cursor { // highlighted like the selected set
+			if i == d.cursor && b.focus && !b.atHead { // highlighted like the selected set
 				pointer = sAccent.Render("▌ ")
 				row = selRow.Render(ansi.Strip(cell(name, nameW)+cell(size, 12)+cell(files, 10)) + e.node.ModTime.Local().Format("2006-01-02 15:04"))
 			}
@@ -564,18 +648,21 @@ func (b *snapBrowser) view(m *model) string {
 	if r := b.restore; r != nil {
 		body += "\n\n" + r.view(b, w)
 	}
-	out := lipgloss.NewStyle().PaddingLeft(1).Render(body)
-	switch {
-	case b.restore != nil:
-		out += "\n " + help("↑↓", "choose", "enter", "restore", "esc", "cancel")
-	default:
-		chg := "only changes"
-		if b.onlyChg {
-			chg = "show all"
-		}
-		out += "\n " + help("↑↓", "select", "enter/→", "open folder", "esc/←", "back", "c", chg, "R", "restore")
+	return body
+}
+
+func (b *snapBrowser) help() string {
+	if b.restore != nil {
+		return help("↑↓", "choose", "enter", "restore", "esc", "cancel")
 	}
-	return out
+	chg := "only changes"
+	if b.onlyChg {
+		chg = "show all"
+	}
+	if b.atHead {
+		return help("↑↓", "select", "R", "restore the whole snapshot", "esc", "to the list")
+	}
+	return help("↑↓", "select", "enter/→", "open folder", "←", "up", "esc", "to the list", "c", chg, "R", "restore")
 }
 
 func (r *restoreMenu) view(b *snapBrowser, w int) string {
@@ -583,7 +670,12 @@ func (r *restoreMenu) view(b *snapBrowser, w int) string {
 	if r.entry.node.Type == bak.NodeDir {
 		what += "/"
 	}
-	body := sBold.Render("Restore "+what) + sDim.Render("  from "+b.snOf(r.entry).Time.Local().Format("2006-01-02 15:04")) + "\n\n"
+	title := "Restore " + what
+	if r.whole {
+		what = snapPaths(b.sn)
+		title = "Restore the whole snapshot: " + what
+	}
+	body := sBold.Render(title) + sDim.Render("  from "+b.snOf(r.entry).Time.Local().Format("2006-01-02 15:04")) + "\n\n"
 	if r.running {
 		return sApprove.Width(w).Render(body + "restoring…")
 	}

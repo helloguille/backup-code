@@ -7,49 +7,18 @@ import (
 	"github.com/helloguille/bak/internal/sys"
 	"os"
 	"path/filepath"
-	"text/tabwriter"
 	"time"
 
 	"github.com/helloguille/bak/internal/cfg"
 	"github.com/helloguille/bak/internal/ops"
-	"github.com/helloguille/bak/internal/ui"
 	"github.com/spf13/cobra"
 )
 
 func init() {
-	status := &cobra.Command{
-		Use:   "status",
-		Short: "Show every set → storage with its last run and next due time",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			c, err := loadConfig()
-			if err != nil {
-				return err
-			}
-			st, err := cfg.LoadState()
-			if err != nil {
-				return err
-			}
-			w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-			fmt.Fprintln(w, "SET\tSTORAGE\tSCHEDULE\tLAST OK\tNEXT\tSIZE\tSTATUS")
-			for _, r := range ui.Rows(c, st, time.Now()) {
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Set, r.Storage, r.Schedule, r.LastOK, r.Next, r.Size, r.Status)
-			}
-			if err := w.Flush(); err != nil {
-				return err
-			}
-			for _, name := range c.StorageNames() {
-				if v := st.Verify[name]; v != nil {
-					fmt.Printf("check %-10s %s  %s\n", name, v.At.Local().Format("2006-01-02"), v.Summary)
-				}
-			}
-			return nil
-		},
-	}
-
 	preview := &cobra.Command{
 		Use:   "preview <set> [storage]",
 		Short: "Show what a backup would include and leave out, without reading files",
-		Args:  cobra.RangeArgs(1, 2),
+		Args:  needArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := loadConfig()
 			if err != nil {
@@ -89,12 +58,6 @@ func init() {
 		},
 	}
 
-	example := &cobra.Command{
-		Use:   "example",
-		Short: "Print an example config",
-		Run:   func(*cobra.Command, []string) { fmt.Print(cfg.Example) },
-	}
-
 	config := &cobra.Command{
 		Use:   "config",
 		Short: "Open the config in $EDITOR and validate it afterwards",
@@ -116,7 +79,7 @@ func init() {
 			return nil
 		},
 	}
-	root.AddCommand(status, preview, example, config)
+	root.AddCommand(preview, config)
 }
 
 func first2[T any](s []T, n int) []T {

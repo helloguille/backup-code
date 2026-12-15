@@ -157,6 +157,12 @@ func (v *chatView) update(m *model, msg tea.Msg) tea.Cmd {
 		m.reload() // the assistant may have changed config or policies
 		v.cfg = m.cfg
 		if msg.err == nil {
+			// Name every folder by its path, even when the model did not.
+			for i := len(v.entries) - 1; i >= 0 && v.entries[i].who != "you"; i-- {
+				if v.entries[i].who == "claude" {
+					v.entries[i].text = addPaths(v.cfg, v.entries[i].text)
+				}
+			}
 			v.offerSuggestions()
 		}
 		if v.changed {
@@ -270,11 +276,15 @@ func (v *chatView) decide(d assistant.Decision) {
 	if d.Yes {
 		word, v.changed = "approved", true
 	}
-	text := word + ": " + a.Title
-	if d.Note != "" {
-		text += ": “" + d.Note + "”"
+	if d.Yes && a.Detail != "" { // like Claude Code: what changed, as it was approved
+		v.entries = append(v.entries, chatEntry{who: "applied", text: a.Title, result: a.Detail})
+	} else {
+		text := word + ": " + a.Title
+		if d.Note != "" {
+			text += ": “" + d.Note + "”"
+		}
+		v.entries = append(v.entries, chatEntry{who: "note", text: text})
 	}
-	v.entries = append(v.entries, chatEntry{who: "note", text: text})
 	a.answer <- d
 	v.render()
 }
@@ -294,7 +304,17 @@ func (v *chatView) render() {
 	for i, e := range v.entries {
 		switch e.who {
 		case "you":
-			b.WriteString(hang(sAccent.Render("› "), e.text, sBold) + "\n\n")
+			// Like Claude Code: your message on a full-width, slightly lighter band.
+			body := lipgloss.NewStyle().Width(width - 2).Render(e.text)
+			var band []string
+			for j, l := range strings.Split(body, "\n") {
+				mark := "  "
+				if j == 0 {
+					mark = "› "
+				}
+				band = append(band, sYou.Render(cell(mark+l, width)))
+			}
+			b.WriteString(strings.Join(band, "\n") + "\n\n")
 		case "claude":
 			b.WriteString(hang("● ", v.markup(e.text), sText) + "\n\n")
 		case "tool":
@@ -316,8 +336,26 @@ func (v *chatView) render() {
 			if i+1 >= len(v.entries) || v.entries[i+1].who != "tool" {
 				b.WriteString("\n")
 			}
-		case "usage":
-			b.WriteString(sDim.Render(wrap.Render("  "+e.text)) + "\n\n")
+		case "applied": // an approved change: title, counts, then the diff
+			add, del := diffCounts(e.result)
+			counts := ""
+			if add > 0 {
+				counts += sOK.Render(fmt.Sprintf(" +%d", add))
+			}
+			if del > 0 {
+				counts += sFail.Render(fmt.Sprintf(" -%d", del))
+			}
+			b.WriteString(hang(sOK.Render("● "), sBold.Render("Applied")+" "+e.text+counts, sText) + "\n")
+			diffLines := strings.Split(strings.TrimRight(colorDiff(strings.TrimRight(e.result, "\n")), "\n"), "\n")
+			for j, l := range diffLines {
+				mark := "     "
+				if j == 0 {
+					mark = "  " + sDim.Render("⎿  ")
+				}
+				b.WriteString(mark + cell(l, width-5) + "\n")
+			}
+			b.WriteString("\n")
+		case "usage": // per answer: not shown; the line under the prompt has the totals
 		case "error":
 			b.WriteString(sFail.Render(wrap.Render(e.text)) + "\n\n")
 		default:
@@ -482,4 +520,18 @@ func (a *approvalMsg) view(width int) string {
 		body += row(1, "No, and tell Claude what to do differently") + sDim.Render(" (esc)")
 	}
 	return sApprove.Width(width).Render(body)
+}
+
+// diffCounts counts the added and removed lines of a unified diff.
+func diffCounts(d string) (add, del int) {
+	for _, l := range strings.Split(d, "\n") {
+		switch {
+		case strings.HasPrefix(l, "+++"), strings.HasPrefix(l, "---"):
+		case strings.HasPrefix(l, "+"):
+			add++
+		case strings.HasPrefix(l, "-"):
+			del++
+		}
+	}
+	return add, del
 }

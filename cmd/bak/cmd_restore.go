@@ -23,7 +23,7 @@ It never writes over the original location unless --target is /.
 
   bak restore ssd latest --set projects --target ~/restore
   bak restore ssd 3fa2c1d0 --include ~/webapps/pms/config --target ~/restore`,
-		Args: cobra.ExactArgs(2),
+		Args: needArgs(2, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if target == "" {
 				return fmt.Errorf("--target is required")
@@ -77,7 +77,7 @@ It never writes over the original location unless --target is /.
   bak check ssd                          structure only (fast)
   bak check ssd --read-data 100          everything (slow on cloud storage)
   bak check gbucket --read-data 5 --compare 20`,
-		Args: cobra.ExactArgs(1),
+		Args: needArgs(1, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := loadConfig()
 			if err != nil {
@@ -105,7 +105,7 @@ It never writes over the original location unless --target is /.
 	forget := &cobra.Command{
 		Use:   "forget <storage>",
 		Short: "Apply every target's keep rules on a storage, then prune",
-		Args:  cobra.ExactArgs(1),
+		Args:  needArgs(1, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := loadConfig()
 			if err != nil {
