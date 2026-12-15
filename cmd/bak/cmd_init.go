@@ -20,7 +20,8 @@ func init() {
 		Use:   "init <storage>",
 		Short: "Create the encrypted repository on a storage",
 		Long: `Create the repository on a storage defined in the config. The password is
-stored in the macOS Keychain (service "bak", account = storage name).
+stored in the system keyring: the macOS Keychain, Windows Credential Manager,
+or the Secret Service on Linux (service "bak", account = storage name).
 
 Keep a copy of the password somewhere safe, such as a password manager:
 without it the backups cannot be decrypted by anyone, including you.`,

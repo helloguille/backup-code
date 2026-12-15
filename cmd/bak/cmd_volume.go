@@ -19,10 +19,10 @@ func init() {
 		Use:   "volume",
 		Short: "Register disks by identity, like Docker volumes",
 		Long: `A volume is a disk registered under a name. bak remembers its UUID and finds
-it wherever macOS mounts it; a different disk with the same name is never
+it wherever the system mounts it; a different disk with the same name is never
 used by mistake. Storages then point at the volume:
 
-  bak volume add red /Volumes/RED
+  bak volume add red /Volumes/RED       (macOS; /media/me/RED on Linux, E:\ on Windows)
     → "volumes":  { "red": { "uuid": "…", "label": "RED" } }
       "storages": { "red": { "type": "local", "volume": "red", "path": "bak" } }
 
@@ -40,6 +40,8 @@ Run "bak volume" alone to detect mounted disks and register them interactively.`
 	}
 
 	var path string
+	var media bool
+	var note string
 	add := &cobra.Command{
 		Use:   "add <name> [mountpoint]",
 		Short: "Register a mounted disk (without a mountpoint: list candidates)",
@@ -53,7 +55,7 @@ Run "bak volume" alone to detect mounted disks and register them interactively.`
 			if len(args) == 1 {
 				fmt.Println("Which disk? Mounted external disks:")
 				printCandidates(c)
-				fmt.Printf("\nthen: bak volume add %s /Volumes/<NAME>\n", name)
+				fmt.Printf("\nthen: bak volume add %s <mount point from the list>\n", name)
 				return nil
 			}
 			if _, ok := c.Volumes[name]; ok {
@@ -64,9 +66,9 @@ Run "bak volume" alone to detect mounted disks and register them interactively.`
 				return err
 			}
 			if !in.External {
-				return fmt.Errorf("%s is the internal disk; a backup there does not survive the Mac", in.Mount)
+				return fmt.Errorf("%s is the internal disk; a backup there does not survive the computer", in.Mount)
 			}
-			if !in.Writable {
+			if !in.Writable && !media {
 				return fmt.Errorf("%s is mounted read-only", in.Mount)
 			}
 			for n, v := range c.Volumes {
@@ -77,7 +79,14 @@ Run "bak volume" alone to detect mounted disks and register them interactively.`
 			if c.Volumes == nil {
 				c.Volumes = map[string]*cfg.Volume{}
 			}
-			c.Volumes[name] = &cfg.Volume{UUID: in.UUID, Label: in.Name, Size: in.Size, Added: time.Now()}
+			c.Volumes[name] = &cfg.Volume{UUID: in.UUID, Label: in.Name, Size: in.Size, Added: time.Now(), BackupMedia: media, Note: note}
+			if media {
+				if err := cfg.Save(c); err != nil {
+					return err
+				}
+				fmt.Printf("registered %q: %s as backup media; bak will never back it up or suggest it\n", name, in.Name)
+				return nil
+			}
 			if _, ok := c.Storages[name]; ok {
 				return fmt.Errorf("the name %q is already used by a storage", name)
 			}
@@ -94,6 +103,8 @@ Run "bak volume" alone to detect mounted disks and register them interactively.`
 		},
 	}
 	add.Flags().StringVar(&path, "path", "bak", "folder on the disk for the backups")
+	add.Flags().BoolVar(&media, "media", false, "the disk already holds backups or archives: remember it, never back it up")
+	add.Flags().StringVar(&note, "note", "", "what is on the disk, for you and the assistant")
 
 	ls := &cobra.Command{
 		Use:   "ls",
@@ -117,7 +128,11 @@ Run "bak volume" alone to detect mounted disks and register them interactively.`
 						used = append(used, sn)
 					}
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", n, v.Label, status, free, strings.Join(used, ", "))
+				uses := strings.Join(used, ", ")
+				if v.BackupMedia {
+					uses = "backup media (never backed up)"
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", n, v.Label, status, free, uses)
 			}
 			if err := w.Flush(); err != nil {
 				return err

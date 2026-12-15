@@ -23,10 +23,16 @@ Sign in once with "ant auth login", or set ANTHROPIC_API_KEY.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			in := bufio.NewReader(os.Stdin)
 			a := assistant.New(assistant.Hooks{
-				Approve: func(title, detail string) bool {
-					fmt.Printf("\n\033[1m%s\033[0m\n%s\napply? [y/N] ", title, detail)
+				Approve: func(ap assistant.Approval) assistant.Decision {
+					fmt.Printf("\n\033[1m%s\033[0m\n%s\n%s\n  1. Yes\n  2. No, and tell Claude what to do differently\n> ", ap.Title, ap.Detail, ap.Question)
 					line, _ := in.ReadString('\n')
-					return strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "y")
+					line = strings.ToLower(strings.TrimSpace(line))
+					if line == "1" || strings.HasPrefix(line, "y") {
+						return assistant.Decision{Yes: true}
+					}
+					fmt.Print("what should Claude do instead? (enter to skip) ")
+					note, _ := in.ReadString('\n')
+					return assistant.Decision{Note: strings.TrimSpace(note)}
 				},
 				Step: func(s assistant.Step) {
 					switch s.Kind {

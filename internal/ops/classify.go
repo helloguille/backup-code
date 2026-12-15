@@ -89,7 +89,7 @@ func covered(c *cfg.Config, setName, p string) Coverage {
 	}
 	for _, root := range Includes(set) {
 		rel, err := filepath.Rel(root, p)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		if err != nil || !filepath.IsLocal(rel) && rel != "." {
 			continue
 		}
 		cur, r := root, rules

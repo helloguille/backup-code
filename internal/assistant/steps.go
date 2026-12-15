@@ -49,6 +49,19 @@ func resultSummary(tool, out string, isErr bool) string {
 		return fmt.Sprintf("read config.json, %d lines", strings.Count(out, "\n")+1)
 	case "update_config", "write_policy", "start_job":
 		return first
+	case "ask_user":
+		var ans Answer
+		if json.Unmarshal([]byte(out), &ans) != nil {
+			return first
+		}
+		got := strings.Join(ans.Selected, ", ")
+		if ans.Other != "" {
+			got = strings.TrimPrefix(got+", “"+ans.Other+"”", ", ")
+		}
+		if got == "" {
+			got = "nothing ticked"
+		}
+		return got
 	}
 	var v any
 	if json.Unmarshal([]byte(out), &v) != nil {

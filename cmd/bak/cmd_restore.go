@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/helloguille/bak/internal/bak"
 	"os"
 	"path/filepath"
 
@@ -45,7 +46,7 @@ It never writes over the original location unless --target is /.
 				return err
 			}
 			if include != "" {
-				include = expand(include)
+				include = bak.SnapshotPath(expand(include))
 			}
 			target = expand(target)
 			logf("restoring %s (%s, %s) to %s", sn.ID().Str(), sn.Set, sn.Time.Local().Format("2006-01-02 15:04"), target)

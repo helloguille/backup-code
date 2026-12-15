@@ -6,6 +6,8 @@
 //	snapshots/<id>      snapshots (encrypted)
 //	index/<id>          which blob lives where in which pack (encrypted)
 //	data/<id[:2]>/<id>  pack files: many encrypted blobs plus an encrypted header
+//	MANIFEST.txt        readable list of snapshots (optional, not encrypted)
+//	manifest.json       the same for programs
 //
 // Files are never modified after they are written; names are hashes of
 // their content, so any backend can be checked for corruption.
@@ -27,10 +29,13 @@ const (
 	SnapshotFile
 	IndexFile
 	PackFile
+	// ManifestFile is a readable, unencrypted file at the root (MANIFEST.txt,
+	// manifest.json): it is the one exception to "never modified".
+	ManifestFile
 )
 
 func (t FileType) String() string {
-	return [...]string{"config", "key", "snapshot", "index", "pack"}[t]
+	return [...]string{"config", "key", "snapshot", "index", "pack", "manifest"}[t]
 }
 
 // Handle names one file.
@@ -46,6 +51,8 @@ func (h Handle) Path() string {
 	switch h.Type {
 	case ConfigFile:
 		return "config"
+	case ManifestFile:
+		return h.Name
 	case PackFile:
 		if len(h.Name) < 2 {
 			return path.Join("data", h.Name)
@@ -58,7 +65,7 @@ func (h Handle) Path() string {
 
 // Dir is the folder holding files of type t.
 func Dir(t FileType) string {
-	return [...]string{"", "keys", "snapshots", "index", "data"}[t]
+	return [...]string{"", "keys", "snapshots", "index", "data", ""}[t]
 }
 
 // ErrNotFound is returned (wrapped) for missing files.

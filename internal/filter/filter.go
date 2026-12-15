@@ -35,7 +35,7 @@ func Validate(raw string) error {
 }
 
 func compile(base, raw string) (pattern, error) {
-	p := pattern{base: base, src: raw}
+	p := pattern{base: filepath.ToSlash(base), src: raw}
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return p, fmt.Errorf("empty exclude pattern")
@@ -46,7 +46,7 @@ func compile(base, raw string) (pattern, error) {
 	}
 	switch {
 	case strings.HasPrefix(s, "~/"):
-		p.base, p.anchored, s = "", true, expandHome(s)
+		p.base, p.anchored, s = "", true, filepath.ToSlash(expandHome(s))
 	case strings.HasPrefix(s, "/"):
 		p.anchored, s = true, strings.TrimLeft(s, "/")
 	case strings.Contains(s, "/"):
@@ -85,6 +85,7 @@ func (p pattern) match(abs, name string, isDir bool) bool {
 
 // Within reports whether abs is base or below it.
 func Within(abs, base string) bool {
+	abs, base = filepath.ToSlash(abs), filepath.ToSlash(base)
 	if base == "" || abs == base {
 		return true
 	}
@@ -185,6 +186,7 @@ func (r *Rules) Excluded(abs string, isDir bool, size int64) (bool, string) {
 // .backup.json rule's origin is the file's path).
 func (r *Rules) Why(abs string, isDir bool, size int64) (ok bool, rule, origin string) {
 	name := filepath.Base(abs)
+	abs = filepath.ToSlash(abs) // patterns and bases use / on every system
 	for _, p := range r.pats {
 		if p.match(abs, name, isDir) {
 			return true, p.src, p.origin

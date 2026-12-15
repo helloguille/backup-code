@@ -8,7 +8,7 @@ pack files, an index, one tree blob per folder, and wrapped key files.
 ```
 bak                       dashboard: status · snapshots · policies · assistant
 bak volume                detect disks and register them (also: bak volume add red /Volumes/RED)
-bak init ssd              create the repository on a storage (password → Keychain)
+bak init ssd              create the repository on a storage (password → system keyring)
 bak backup [set] [--to s] back up now          bak backup --due   what the schedule says
 bak preview projects      what would be included / excluded, and why
 bak snapshots ssd         list                   bak diff ssd --set projects
@@ -16,7 +16,7 @@ bak restore ssd latest --set projects --target ~/restore [--include path]
 bak check ssd [--read-data 10] [--compare 20]  verify
 bak forget ssd [-n]       apply keep rules, prune unused data
 bak policy list|show|edit folder               per-folder .backup.json
-bak schedule install      hourly launchd agent running `backup --due`
+bak schedule install      hourly `backup --due` (launchd / systemd timer / Task Scheduler)
 bak ask "why is projects so big?"
 ```
 
@@ -32,7 +32,7 @@ known_hosts checked), `gcs` (bucket; `gcloud auth application-default login`),
 
 Volumes work like Docker's named volumes: `bak volume add` records a disk's
 UUID and creates a storage with the same name on it (in the folder `bak`). bak finds the disk wherever
-macOS mounts it, never writes to a different disk with the same label, and
+the system mounts it, never writes to a different disk with the same label, and
 scheduled backups to an unplugged disk wait until it is connected
 (`bak volume ls` shows which are).
 
@@ -90,7 +90,8 @@ policy changes are shown as diffs and need your `y`, as do jobs it queues.
 ## Limits
 
 - One machine writes to a repository at a time (local lock only).
-- Passwords live in the macOS Keychain: keep a copy in your password manager.
+- Passwords live in the system keyring (macOS Keychain, Windows Credential
+  Manager, Secret Service on Linux): keep a copy in your password manager.
 - Extended attributes, ACLs and hard links are not preserved.
 
 ## Build
@@ -98,3 +99,15 @@ policy changes are shown as diffs and need your `y`, as do jobs it queues.
 ```
 go build -o bin/bak ./cmd/bak && go test ./...
 ```
+
+## Systems
+
+bak runs on macOS, Linux and Windows (amd64 and arm64):
+`GOOS=linux go build ./cmd/bak`, `GOOS=windows go build ./cmd/bak`.
+
+- Disks: `diskutil` on macOS, `lsblk` on Linux (filesystem UUID), the volume
+  GUID on Windows, which stays the same whatever drive letter the disk gets.
+- Snapshots store paths with `/`; on Windows the drive is the first folder
+  (`C:\Users\me` is `/C/Users/me`), so `--include` takes the normal path.
+- Online-only cloud files are detected on macOS and Windows (they are skipped
+  in size counts, not downloaded); Linux sync clients keep real files.

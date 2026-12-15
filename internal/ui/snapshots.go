@@ -23,6 +23,8 @@ type snapsView struct {
 	diffing  bool
 	diffText string
 	vp       viewport.Model
+
+	browser *snapBrowser // browsing a snapshot's files
 }
 
 type snapsLoadedMsg struct {
@@ -77,6 +79,31 @@ func (v *snapsView) update(m *model, msg tea.Msg) tea.Cmd {
 	case snapsLoadedMsg:
 		v.loading, v.loaded, v.list, v.err = false, msg.storage, msg.list, msg.err
 		return nil
+	case browseDirMsg:
+		if v.browser != nil {
+			return v.browser.got(m, msg)
+		}
+		return nil
+	case folderSizeMsg:
+		if v.browser == msg.b && v.browser.sizes != nil {
+			v.browser.sizes[msg.path] = [2]int64{msg.bytes, msg.files}
+		}
+		return nil
+	case restorePlanMsg:
+		if b := v.browser; b != nil && b.restore == msg.menu {
+			msg.menu.plan = msg.plan
+		}
+		return nil
+	case restoreDoneMsg: // the result goes to the footer, like every other notice
+		if b := v.browser; b != nil {
+			b.restore = nil
+		}
+		if msg.err != nil {
+			m.flash = sFail.Render("✗ restore failed: " + msg.err.Error())
+		} else {
+			m.flash = sOK.Render("✓ " + msg.text)
+		}
+		return nil
 	case diffLoadedMsg:
 		v.diffText = msg.text
 		if msg.err != nil {
@@ -86,6 +113,14 @@ func (v *snapsView) update(m *model, msg tea.Msg) tea.Cmd {
 		v.vp.GotoTop()
 		return nil
 	case tea.KeyMsg:
+		if b := v.browser; b != nil {
+			c, done := b.update(m, msg.String())
+			if done {
+				b.close()
+				v.browser = nil
+			}
+			return c
+		}
 		if v.diffing {
 			switch msg.String() {
 			case "esc", "backspace", "left", "h":
@@ -116,7 +151,14 @@ func (v *snapsView) update(m *model, msg tea.Msg) tea.Cmd {
 		case "r":
 			v.loaded = ""
 			return v.activate(m)
-		case "enter", "d":
+		case "enter":
+			if len(v.list) == 0 {
+				return nil
+			}
+			var c tea.Cmd
+			v.browser, c = openBrowser(m, v.loaded, v.list[v.cursor], v.list)
+			return c
+		case "d":
 			if len(v.list) == 0 {
 				return nil
 			}
@@ -149,7 +191,7 @@ func (v *snapsView) openDiff(m *model) tea.Cmd {
 		var b strings.Builder
 		title := fmt.Sprintf("%s  %s  %s", sBold.Render(sn.Set), sn.ID().Str(), sn.Time.Local().Format("2006-01-02 15:04"))
 		if prev == nil {
-			b.WriteString(title + sDim.Render("  — first snapshot of this set; everything is new") + "\n\n")
+			b.WriteString(title + sDim.Render(": first snapshot of this set, so everything is new") + "\n\n")
 			if s := sn.Summary; s != nil {
 				fmt.Fprintf(&b, "%d files, %s\n", s.TotalFiles, ops.HumanBytes(s.TotalBytes))
 				for _, w := range s.Warnings {
@@ -171,7 +213,7 @@ func (v *snapsView) openDiff(m *model) tea.Cmd {
 		if err != nil {
 			return diffLoadedMsg{err: err}
 		}
-		fmt.Fprintf(&b, "%s added · %s removed · %s modified   %s\n\n",
+		fmt.Fprintf(&b, "%s added | %s removed | %s modified   %s\n\n",
 			sOK.Render(fmt.Sprint(stats.Added)), sFail.Render(fmt.Sprint(stats.Removed)), sWarn.Render(fmt.Sprint(stats.Modified)),
 			sDim.Render("+"+ops.HumanBytes(stats.AddedBytes)+" −"+ops.HumanBytes(stats.RemovedBytes)))
 		if len(lines) == 0 {
@@ -189,6 +231,9 @@ func (v *snapsView) openDiff(m *model) tea.Cmd {
 func (v *snapsView) view(m *model) string {
 	if m.cfg == nil {
 		return "\n " + sDim.Render("no config")
+	}
+	if v.browser != nil {
+		return "\n" + v.browser.view(m)
 	}
 	if v.diffing {
 		return lipgloss.NewStyle().PaddingLeft(1).Render(v.vp.View()) + "\n " + help("↑↓", "scroll", "esc", "back")
@@ -235,6 +280,6 @@ func (v *snapsView) view(m *model) string {
 			b.WriteString(" " + line + "\n")
 		}
 	}
-	b.WriteString("\n\n " + help("←→", "storage", "↑↓", "select", "enter", "changes vs previous", "r", "refresh"))
+	b.WriteString("\n\n " + help("←→", "storage", "↑↓", "select", "enter", "browse files", "d", "list of changes", "r", "refresh"))
 	return b.String()
 }

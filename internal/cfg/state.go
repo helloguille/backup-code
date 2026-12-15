@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	gflock "github.com/gofrs/flock"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/zalando/go-keyring"
@@ -123,23 +123,24 @@ func LockStorage(storage string) (func(), error) {
 	return unlock, nil
 }
 
+// flock takes an exclusive lock on path (a lock file), on every system.
 func flock(path string, wait bool) (func(), error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	l := gflock.New(path)
+	var ok bool
+	var err error
+	if wait {
+		err = l.Lock()
+		ok = err == nil
+	} else {
+		ok, err = l.TryLock()
+	}
 	if err != nil {
 		return nil, err
 	}
-	how := syscall.LOCK_EX
-	if !wait {
-		how |= syscall.LOCK_NB
+	if !ok {
+		return nil, errors.New("locked")
 	}
-	if err := syscall.Flock(int(f.Fd()), how); err != nil {
-		f.Close()
-		return nil, err
-	}
-	return func() {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		f.Close()
-	}, nil
+	return func() { _ = l.Unlock() }, nil
 }
 
 const keyringService = "bak"

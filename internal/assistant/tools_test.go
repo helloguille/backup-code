@@ -24,7 +24,7 @@ func TestTools(t *testing.T) {
 
 	approve := false
 	var shown string
-	a := New(Hooks{Approve: func(title, detail string) bool { shown = title + "\n" + detail; return approve }})
+	a := New(Hooks{Approve: func(ap Approval) Decision { shown = ap.Title + "\n" + ap.Detail; return Decision{Yes: approve} }})
 	run := func(c *cfg.Config, name string, in any) (string, bool) {
 		b, _ := json.Marshal(in)
 		return a.runTool(context.Background(), c, name, b)

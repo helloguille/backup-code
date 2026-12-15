@@ -43,6 +43,7 @@ var tools = []tool{
 		map[string]any{"set": str("Set name"), "storage": str("Storage, since policies can differ per storage (optional)")}, []string{"set"}},
 	{"disk_usage", "Sizes of the immediate sub-folders and files of a folder, largest first. Use it to find what is big before suggesting excludes.",
 		map[string]any{"path": str("Folder, ~ allowed")}, []string{"path"}},
+	{"find_sources", "Everything this computer can reach that may hold the user's information: home folders, cloud accounts synced here (iCloud Drive, Google Drive, Dropbox, OneDrive; with local size and online-only files), and external disks with their role. Each says whether a set includes it. Start here when asked what to back up.", nil, nil},
 	{"list_volumes", "Registered disks (connected or not, free space) and other mounted external disks with their UUIDs.", nil, nil},
 	{"list_policies", "Find every .backup.json under the configured sets.", nil, nil},
 	{"read_policy", "Read the .backup.json of one folder.",
@@ -52,6 +53,16 @@ var tools = []tool{
 			"policy":  map[string]any{"type": "object", "description": "Complete policy: skip, exclude, only_storages, skip_storages, max_file_size, note"},
 			"delete":  map[string]any{"type": "boolean", "description": "Remove the policy file instead"},
 			"summary": str("One line saying what this does and why")}, []string{"dir", "summary"}},
+	{"ask_user", "Show the user a checklist and wait for the answer. Only for a decision before a change (which folders to add, which storage, which fix), not for ordinary answers. Returns the labels ticked, and any text typed in the extra 'something else' row.",
+		map[string]any{"question": str("The question, one short sentence"),
+			"multi_select": map[string]any{"type": "boolean", "description": "true: tick any number (checkboxes); false: pick one"},
+			"options": map[string]any{"type": "array", "minItems": 1, "maxItems": 12, "items": map[string]any{
+				"type": "object", "required": []string{"label"},
+				"properties": map[string]any{
+					"label":   str("Short and unique, e.g. a path like ~/Pictures"),
+					"detail":  str("Size and why, one line (optional)"),
+					"checked": map[string]any{"type": "boolean", "description": "Pre-ticked: you recommend it"},
+				}}}}, []string{"question", "options"}},
 	{"start_job", "Queue a job in the dashboard after the user approves: a backup of a set to a storage, a check of a storage (structure, 5% data read, 10 files compared), or a prune (apply keep rules, delete unused data).",
 		map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"backup", "check", "prune"}},
 			"set": str("Set (backup only)"), "storage": str("Storage name")}, []string{"kind", "storage"}},
@@ -93,8 +104,15 @@ func (a *Assistant) runTool(ctx context.Context, c *cfg.Config, name string, raw
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return "invalid tool input: " + err.Error(), true
 	}
+	if name == "ask_user" {
+		return a.ask(raw)
+	}
 	needCfg := name != "get_config" && name != "update_config" && name != "disk_usage" && name != "read_policy" && name != "write_policy"
 	if needCfg && c == nil {
+		if a.cfgErr != nil {
+			return "the config at " + cfg.Path() + " exists but could not be loaded: " + a.cfgErr.Error() +
+				". Tell the user; read it with get_config and propose a fix with update_config", true
+		}
 		return "there is no config yet at " + cfg.Path() + "; propose one with update_config", true
 	}
 	a.hooks.Activity(activityLine(name, in.Set, in.Storage, in.Path+in.Dir))
@@ -130,12 +148,15 @@ func (a *Assistant) runTool(ctx context.Context, c *cfg.Config, name string, raw
 		out, err = diskUsage(ctx, cfg.ExpandHome(in.Path))
 	case "list_policies":
 		out = ops.FindPolicies(ctx, c)
+	case "find_sources":
+		out = findSources(ctx, c)
 	case "list_volumes":
 		reg := map[string]any{}
 		for _, n := range c.VolumeNames() {
 			v := c.Volumes[n]
 			in, ok := volume.Find(v.UUID)
-			reg[n] = map[string]any{"label": v.Label, "uuid": v.UUID, "connected": ok, "mount": in.Mount, "free": ops.HumanBytes(in.Free)}
+			reg[n] = map[string]any{"label": v.Label, "uuid": v.UUID, "connected": ok, "mount": in.Mount, "free": ops.HumanBytes(in.Free),
+				"backup_media": v.BackupMedia, "note": v.Note}
 		}
 		var other []volume.Info
 		for _, in := range volume.Mounted() {
@@ -193,8 +214,9 @@ func (a *Assistant) updateConfig(raw json.RawMessage, summary string) (string, b
 	if d == "" {
 		return "no change", false
 	}
-	if !a.hooks.Approve("Change config: "+summary, d) {
-		return "The user declined this change.", false
+	if dec := a.hooks.Approve(Approval{Title: "Change config: " + summary, Detail: d,
+		Question: "Do you want to save this change to config.json?"}); !dec.Yes {
+		return declined(dec), false
 	}
 	if err := cfg.Save(next); err != nil {
 		return err.Error(), true
@@ -212,8 +234,9 @@ func (a *Assistant) writePolicy(dir string, raw json.RawMessage, del bool, summa
 		if len(old) == 0 {
 			return "there is no policy to delete", false
 		}
-		if !a.hooks.Approve("Delete "+file+": "+summary, unified(string(old), "", cfg.PolicyFile)) {
-			return "The user declined this change.", false
+		if dec := a.hooks.Approve(Approval{Title: "Delete " + file + ": " + summary, Detail: unified(string(old), "", cfg.PolicyFile),
+			Question: "Do you want to delete " + tildePath(file) + "?"}); !dec.Yes {
+			return declined(dec), false
 		}
 		if err := os.Remove(file); err != nil {
 			return err.Error(), true
@@ -229,8 +252,9 @@ func (a *Assistant) writePolicy(dir string, raw json.RawMessage, del bool, summa
 	if d == "" {
 		return "no change", false
 	}
-	if !a.hooks.Approve("Write "+file+": "+summary, d) {
-		return "The user declined this change.", false
+	if dec := a.hooks.Approve(Approval{Title: "Write " + file + ": " + summary, Detail: d,
+		Question: "Do you want to write " + tildePath(file) + "?"}); !dec.Yes {
+		return declined(dec), false
 	}
 	if err := cfg.SavePolicy(dir, p); err != nil {
 		return err.Error(), true
@@ -254,13 +278,14 @@ func (a *Assistant) startJob(c *cfg.Config, j Job) (string, bool) {
 	if j.Set != "" {
 		what = fmt.Sprintf("%s %s → %s", j.Kind, j.Set, j.Storage)
 	}
-	if !a.hooks.Approve("Run "+what+"?", "") {
-		return "The user declined.", false
+	if dec := a.hooks.Approve(Approval{Title: "Run " + what,
+		Question: "Do you want to start this " + j.Kind + " now?"}); !dec.Yes {
+		return declined(dec), false
 	}
 	if err := a.hooks.StartJob(j); err != nil {
 		return err.Error(), true
 	}
-	return "Queued; progress shows in the dashboard.", false
+	return "Queued. Jobs run one at a time. Tell the user: live progress is the bar at the bottom of the screen (on every tab); press 1 for the Status tab, where each set shows its last good backup once it finishes.", false
 }
 
 func unified(a, b, name string) string {
@@ -274,25 +299,45 @@ func unified(a, b, name string) string {
 	return s
 }
 
+type statusRow struct {
+	Set, Storage, Schedule, Keep string
+	LastSuccess, LastError       string `json:",omitempty"`
+	NextRun                      string
+	Files                        int64  `json:",omitempty"`
+	Size                         string `json:",omitempty"`
+	Uploaded                     string `json:",omitempty"`
+	Warnings                     int    `json:",omitempty"`
+	Initialised                  bool
+	Unavailable                  string `json:",omitempty"` // why the storage cannot be reached
+}
+
+// status is the get_status tool: every set → storage, plus checks.
 func status(c *cfg.Config) (any, error) {
+	rows, err := statusRows(c)
+	if err != nil {
+		return nil, err
+	}
+	st, _ := cfg.LoadState()
+	var checks any
+	if st != nil {
+		checks = st.Verify
+	}
+	return map[string]any{"now": time.Now().Format("2006-01-02 15:04 MST"), "pairs": rows, "checks": checks}, nil
+}
+
+func statusRows(c *cfg.Config) ([]statusRow, error) {
 	st, err := cfg.LoadState()
 	if err != nil {
 		return nil, err
 	}
-	type row struct {
-		Set, Storage, Schedule, Keep string
-		LastSuccess, LastError       string `json:",omitempty"`
-		NextRun                      string
-		Files                        int64  `json:",omitempty"`
-		Size                         string `json:",omitempty"`
-		Uploaded                     string `json:",omitempty"`
-		Warnings                     int    `json:",omitempty"`
-		Initialised                  bool
-	}
+	type row = statusRow
 	now := time.Now()
 	var rows []row
 	for _, p := range c.Pairs() {
 		r := row{Set: p.Set, Storage: p.Storage, Schedule: p.Target.Schedule, Keep: p.Target.Keep.String(), Initialised: cfg.HasPassword(p.Storage)}
+		if ok, why := ops.Available(c, p.Storage); !ok {
+			r.Unavailable = why
+		}
 		sch, _ := cfg.ParseSchedule(p.Target.Schedule)
 		var last time.Time
 		if run := st.Runs[p.Key()]; run != nil {
@@ -315,7 +360,7 @@ func status(c *cfg.Config) (any, error) {
 		}
 		rows = append(rows, r)
 	}
-	return map[string]any{"now": now.Format("2006-01-02 15:04 MST"), "pairs": rows, "checks": st.Verify}, nil
+	return rows, nil
 }
 
 func listSnapshots(ctx context.Context, c *cfg.Config, storage, set string) (any, error) {
@@ -443,4 +488,27 @@ func diskUsage(ctx context.Context, dir string) (any, error) {
 		out = out[:40]
 	}
 	return map[string]any{"path": dir, "total": ops.HumanBytes(total), "partial": partial, "entries": out}, nil
+}
+
+func (a *Assistant) ask(raw json.RawMessage) (string, bool) {
+	var q Question
+	if err := json.Unmarshal(raw, &q); err != nil || len(q.Options) == 0 {
+		return "ask_user needs a question and at least one option", true
+	}
+	if a.hooks.Ask == nil {
+		return "this interface cannot show a checklist; ask in your text instead", true
+	}
+	ans, ok := a.hooks.Ask(q)
+	if !ok {
+		return "the user dismissed the question without answering", false
+	}
+	b, _ := json.Marshal(ans)
+	return string(b), false
+}
+
+func tildePath(p string) string {
+	if home, err := os.UserHomeDir(); err == nil {
+		return tilde(home, p)
+	}
+	return p
 }

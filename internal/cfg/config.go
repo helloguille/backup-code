@@ -21,7 +21,11 @@ type Config struct {
 	Sets          map[string]*Set     `json:"sets"`
 	GlobalExclude []string            `json:"global_exclude,omitempty"`
 	// Policies: read the .backup.json file of every folder (default true).
-	Policies  *bool           `json:"policies,omitempty"`
+	Policies *bool `json:"policies,omitempty"`
+	// Manifest: after each backup, write MANIFEST.txt and manifest.json to
+	// the storage, unencrypted, listing snapshots, dates, folders and file
+	// counts, so anyone can see what is there without bak (default true).
+	Manifest  *bool           `json:"manifest,omitempty"`
 	Assistant AssistantConfig `json:"assistant,omitzero"`
 }
 
@@ -38,12 +42,18 @@ type Volume struct {
 	Label string    `json:"label"` // Finder name when registered
 	Size  int64     `json:"size,omitempty"`
 	Added time.Time `json:"added,omitzero"`
+	// BackupMedia marks a disk that already holds backups or archives (photo
+	// archives, exports, other tools' backups): never a source to back up.
+	BackupMedia bool   `json:"backup_media,omitempty"`
+	Note        string `json:"note,omitempty"`
 }
 
 // Storage is one place backups are written to. Each storage holds one
 // encrypted, deduplicated repository shared by all sets that target it.
 type Storage struct {
 	Type string `json:"type"` // local | sftp | gcs | s3
+	// Manifest overrides the global "manifest" for this storage.
+	Manifest *bool `json:"manifest,omitempty"`
 
 	// local: Path is a folder, or (with Volume) a folder inside that disk.
 	Path   string `json:"path,omitempty"`
@@ -173,9 +183,13 @@ func Save(c *Config) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
-	if c.Policies == nil { // write the default out, so the switch is visible
+	if c.Policies == nil { // write the defaults out, so the switches are visible
 		on := true
 		c.Policies = &on
+	}
+	if c.Manifest == nil {
+		on := true
+		c.Manifest = &on
 	}
 	b, err := c.Marshal()
 	if err != nil {
@@ -404,6 +418,7 @@ const Example = `{
   },
   "global_exclude": [".DS_Store", "node_modules/", ".cache/", "*.tmp"],
   "policies": true,
+  "manifest": true,
   "sets": {
     "projects": {
       "include": ["~/webapps/pms", "~/webapps/airlineceo"],
@@ -420,6 +435,18 @@ const Example = `{
   }
 }
 `
+
+// WriteManifest reports whether storage gets a readable manifest: the
+// storage's own setting, else the global one, else yes.
+func (c *Config) WriteManifest(storage string) bool {
+	if st := c.Storages[storage]; st != nil && st.Manifest != nil {
+		return *st.Manifest
+	}
+	if c.Manifest != nil {
+		return *c.Manifest
+	}
+	return true
+}
 
 // ReadPolicies reports whether backups of set apply .backup.json files:
 // the set's own setting, else the global one, else yes.

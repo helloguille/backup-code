@@ -34,8 +34,12 @@ type Policy struct {
 	Note string `json:"note,omitempty"`
 }
 
-// LoadPolicy reads dir/.backup.json. A missing file returns (nil, nil).
+// LoadPolicy reads dir/.backup.json. A missing file returns (nil, nil), and
+// so does a dir that is a file (an include like ~/.zshrc has no policy).
 func LoadPolicy(dir string) (*Policy, error) {
+	if fi, err := os.Stat(dir); err == nil && !fi.IsDir() {
+		return nil, nil
+	}
 	b, err := os.ReadFile(filepath.Join(dir, PolicyFile))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -116,7 +120,7 @@ func (p *Policy) Summary() string {
 	if p.Note != "" {
 		parts = append(parts, "“"+p.Note+"”")
 	}
-	return strings.Join(parts, " · ")
+	return strings.Join(parts, " | ")
 }
 
 // PolicyTemplate is what `bak policy new` writes.

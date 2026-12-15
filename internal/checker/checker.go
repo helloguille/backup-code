@@ -69,9 +69,9 @@ func (r *Result) Summary() string {
 		s += fmt.Sprintf(", %d files compared", r.FilesCompared)
 	}
 	if len(r.Errors) > 0 {
-		return fmt.Sprintf("%d ERRORS — %s; first: %s", len(r.Errors), s, r.Errors[0])
+		return fmt.Sprintf("%d ERRORS: %s; first: %s", len(r.Errors), s, r.Errors[0])
 	}
-	return "ok — " + s
+	return "ok: " + s
 }
 
 // Check runs the checks on an open repository whose index is loaded.

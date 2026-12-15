@@ -45,9 +45,9 @@ func Rows(c *cfg.Config, st *cfg.State, now time.Time) []Row {
 		default:
 			r.LastOK = Ago(now, run.LastSuccess)
 			r.Size = ops.HumanBytes(run.Bytes)
-			r.Status = fmt.Sprintf("ok · %d files · +%s", run.Files, ops.HumanBytes(run.NewBytes))
+			r.Status = fmt.Sprintf("ok | %d files | +%s", run.Files, ops.HumanBytes(run.NewBytes))
 			if run.Warnings > 0 {
-				r.Status += fmt.Sprintf(" · %d warnings", run.Warnings)
+				r.Status += fmt.Sprintf(" | %d warnings", run.Warnings)
 				r.Health = healthWarn
 			}
 		}
@@ -59,6 +59,9 @@ func Rows(c *cfg.Config, st *cfg.State, now time.Time) []Row {
 		}
 		if !cfg.HasPassword(p.Storage) {
 			r.Status, r.Health = "not initialised: bak init "+p.Storage, healthFail
+			if ok, why := ops.Available(c, p.Storage); !ok {
+				r.Status = why // init cannot help until the storage is there
+			}
 		}
 		if run.LastError != "" && run.LastErrorAt.After(run.LastSuccess) {
 			r.Status, r.Health = "FAILED "+Ago(now, run.LastErrorAt)+": "+run.LastError, healthFail

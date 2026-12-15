@@ -74,6 +74,13 @@ func Available(c *cfg.Config, name string) (bool, string) {
 			return false, "waiting for disk " + c.Volumes[st.Volume].Label
 		}
 	}
+	if st.Type == "local" && st.Volume == "" {
+		// bak init creates the folder itself, but not the disk it is on
+		parent := filepath.Dir(cfg.ExpandHome(st.Path))
+		if _, err := os.Stat(parent); err != nil {
+			return false, parent + " not found: wrong path or disk not connected"
+		}
+	}
 	return true, ""
 }
 
@@ -281,6 +288,11 @@ func Backup(ctx context.Context, c *cfg.Config, setName, stName string, prog *ar
 			res.Prune = &st
 		}
 	}
+	if err := WriteManifest(ctx, c, stName, repo); err != nil {
+		logf.log("warning: manifest not written: %v", err)
+	} else if c.WriteManifest(stName) {
+		logf.log("manifest updated: %s", ManifestText)
+	}
 	return res, nil
 }
 
@@ -352,6 +364,9 @@ func ForgetAndPrune(ctx context.Context, c *cfg.Config, stName string, dryRun bo
 		return err
 	}
 	logf.log("prune: %d packs deleted, %d repacked, %s freed", st.PacksDeleted, st.PacksRepacked, HumanBytes(st.BytesFreed))
+	if err := WriteManifest(ctx, c, stName, repo); err != nil {
+		logf.log("warning: manifest not written: %v", err)
+	}
 	return nil
 }
 

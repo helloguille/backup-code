@@ -186,6 +186,14 @@ type SnapshotSummary struct {
 	BytesAdded     int64     `json:"bytes_added"` // new bytes written (compressed + encrypted)
 	BytesRead      int64     `json:"bytes_read"`  // file bytes actually read
 	Warnings       []string  `json:"warnings,omitempty"`
+	// Paths: files and bytes below each backed-up folder.
+	Paths map[string]PathStat `json:"paths,omitempty"`
+}
+
+// PathStat counts what one backed-up folder holds.
+type PathStat struct {
+	Files int64 `json:"files"`
+	Bytes int64 `json:"bytes"`
 }
 
 // Snapshots sorts newest first.

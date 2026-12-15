@@ -8,7 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/anthropics/anthropic-sdk-go/v2/packages/param"
+	"github.com/helloguille/bak/internal/sys"
+	"os"
+	"runtime"
 	"strings"
+	"time"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/helloguille/bak/internal/cfg"
@@ -25,9 +30,50 @@ type Job struct {
 }
 
 // Hooks connect the assistant to its front end.
+// Approval is a change waiting for the user's yes: a title, the diff, and
+// the question to answer, like "Do you want to save this to config.json?".
+type Approval struct {
+	Title, Detail, Question string
+}
+
+// Decision is the user's answer; Note is what to do differently, if typed.
+type Decision struct {
+	Yes  bool
+	Note string
+}
+
+// declined is the tool result for a no.
+func declined(d Decision) string {
+	if d.Note == "" {
+		return "The user declined. Ask what they want instead."
+	}
+	return "The user declined and said what to do instead: " + d.Note
+}
+
+// Question is what ask_user shows; Answer is what the user ticked.
+type Question struct {
+	Text    string   `json:"question"`
+	Multi   bool     `json:"multi_select"`
+	Options []Option `json:"options"`
+}
+
+type Option struct {
+	Label   string `json:"label"`
+	Detail  string `json:"detail,omitempty"`
+	Checked bool   `json:"checked,omitempty"`
+}
+
+type Answer struct {
+	Selected []string `json:"selected"`
+	Other    string   `json:"other,omitempty"` // typed in "something else"
+}
+
 type Hooks struct {
 	// Approve shows a proposed change and blocks until the user decides.
-	Approve func(title, detail string) bool
+	Approve func(Approval) Decision
+	// Ask shows a question with options to tick and blocks until the user
+	// answers; ok is false when the user dismissed it.
+	Ask func(Question) (ans Answer, ok bool)
 	// StartJob queues a job; nil means jobs cannot be started from here.
 	StartJob func(Job) error
 	// Activity reports what the assistant is doing ("reading status…").
@@ -101,17 +147,17 @@ func Tokens(n int64) string {
 func (u Usage) String() string {
 	s := u.Model
 	if u.Effort != "" {
-		s += " · effort " + u.Effort
+		s += " | effort " + u.Effort
 	}
 	req := "request"
 	if u.Requests != 1 {
 		req = "requests"
 	}
-	s += fmt.Sprintf(" · %d %s · %s in", u.Requests, req, Tokens(u.InputTotal()))
+	s += fmt.Sprintf(" | %d %s | %s in", u.Requests, req, Tokens(u.InputTotal()))
 	if u.CacheRead > 0 {
 		s += fmt.Sprintf(" (%s cached)", Tokens(u.CacheRead))
 	}
-	return s + " · " + Tokens(u.Output) + " out"
+	return s + " | " + Tokens(u.Output) + " out"
 }
 
 // Assistant keeps one conversation.
@@ -119,6 +165,7 @@ type Assistant struct {
 	client  anthropic.Client
 	hooks   Hooks
 	history []anthropic.BetaMessageParam
+	cfgErr  error // why the existing config did not load, for this answer
 }
 
 func New(h Hooks) *Assistant {
@@ -134,9 +181,36 @@ func New(h Hooks) *Assistant {
 // Reset forgets the conversation.
 func (a *Assistant) Reset() { a.history = nil }
 
+// History returns the conversation as the API saw it, one JSON message each.
+// Call it only between answers.
+func (a *Assistant) History() []json.RawMessage {
+	out := make([]json.RawMessage, 0, len(a.history))
+	for _, m := range a.history {
+		b, err := json.Marshal(m)
+		if err != nil {
+			return out
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+// Restore continues a saved conversation. Each message is sent again byte
+// for byte as saved, so replayed thinking blocks stay valid.
+func (a *Assistant) Restore(msgs []json.RawMessage) {
+	a.history = a.history[:0]
+	for _, m := range msgs {
+		a.history = append(a.history, param.Override[anthropic.BetaMessageParam](m))
+	}
+}
+
 // Ask sends one user message and runs tools until Claude answers.
 func (a *Assistant) Ask(ctx context.Context, text string) (string, error) {
-	c, _ := cfg.Load() // may be nil: the assistant can help write the first config
+	c, err := cfg.Load() // may be nil: the assistant can help write the first config
+	a.cfgErr = nil
+	if _, statErr := os.Stat(cfg.Path()); err != nil && statErr == nil {
+		a.cfgErr = err // the file exists but does not load: say so, never "no config"
+	}
 	model, effort := DefaultModel, ""
 	if c != nil {
 		if c.Assistant.Model != "" {
@@ -145,7 +219,7 @@ func (a *Assistant) Ask(ctx context.Context, text string) (string, error) {
 		effort = c.Assistant.Effort
 	}
 
-	blocks := []anthropic.BetaContentBlockParamUnion{anthropic.NewBetaTextBlock(text)}
+	blocks := []anthropic.BetaContentBlockParamUnion{anthropic.NewBetaTextBlock(text), anthropic.NewBetaTextBlock(contextNote())}
 	if note := a.dashboardNote(c); note != "" {
 		// What the user sees on screen right now, so answers match it without
 		// a slow rescan. Sent with the question, so the history stays as sent.
@@ -245,19 +319,45 @@ func explain(err error) error {
 	return fmt.Errorf("Claude API: %w", err)
 }
 
-const systemPrompt = `You are the assistant inside bak, a command-line backup tool on the user's Mac.
+const systemPrompt = `You are the assistant inside bak, a command-line backup tool on the user's
+computer (macOS, Linux or Windows; each question says which, in <context>).
 bak backs up named sets of folders to storages (local disk, SFTP, Google Cloud
-Storage, S3-compatible). Everything stored is encrypted and deduplicated. Your
-job: help the user set up and understand their backups — what is included,
-what is excluded and why, schedules, retention, storage use, and whether the
-backups are healthy.
+Storage, S3-compatible). Everything stored is encrypted and deduplicated.
+
+Your job: help the user back up the information this system can reach: its
+hard disks and folders, external drives, and cloud accounts synced to it.
+Find out what exists (find_sources), what is already covered, what is
+missing, and set up sets and storages so it is protected; then explain what
+is included, excluded and why, schedules, retention, storage use, and
+whether the backups are healthy.
+
+Talk normally; use ask_user only for a decision. Most answers are plain
+conversation: explaining, comparing, answering why or how much. Call ask_user
+only when you are about to change something and the user must pick among
+concrete options first, such as which folders to add to a set, which storage
+to use, or which of several fixes to apply. Then don't list the options in
+your text and end with "Which do you want?": the list is the question, one
+row each (size and reason in detail, your recommendations pre-ticked). If the
+user only asks what they might be missing, just answer; offer the list once
+they want to act on it. When the user asks for a checklist or to choose, call
+ask_user. Never draw "[ ]" boxes in text: the terminal cannot tick them. Put
+each path you suggest in its own backticks: after your answer, the dashboard
+offers every folder you mention that no set covers as a list to tick.
+- Cloud folders often hold online-only files with no local copy;
+  find_sources counts them. A backup of such a folder only gets what is
+  downloaded. Say so, and suggest backing up the account itself (an export
+  such as Google Takeout, or making the folder available offline).
+- Skip what is not the user's information: app data and caches (macOS
+  ~/Library, Windows AppData, Linux ~/.cache and ~/.local/share except when
+  asked), installed tools and SDKs, dependency folders (node_modules), and
+  the applications folder (Applications, Program Files, /usr).
 
 How bak works
 - Config file (JSON): {"storages": {name: storage}, "sets": {name: set},
   "global_exclude": [patterns], "assistant": {"model", "effort"}}
   "policies": true|false (top level, default true) turns reading .backup.json
   files on or off; a set's own "policies" overrides it for that set.
-  "volumes": {name: {"uuid", "label"}} registers external disks by UUID
+  "volumes": {name: {"uuid", "label", "backup_media"?, "note"?}} registers external disks by UUID
   (bak finds them wherever they mount, never uses a same-named other disk).
   storage types: local {path} or local {volume, path inside the disk}; sftp {host: "user@host[:port]", path, identity?};
   gcs {bucket, prefix?}; s3 {endpoint, bucket, prefix?, region?, profile?,
@@ -273,6 +373,13 @@ How bak works
   "skip_storages": [..], "max_file_size": "500MB", "note": "why"}.
   Prefer a .backup.json for rules that belong to one project (e.g. a cache folder
   inside it); prefer the config for rules across sets.
+- External disks are usually backup media, not sources: they hold archives,
+  photo libraries, exports or other backups. Never suggest backing up an
+  external disk, or folders on one, unless the user asks. A volume with
+  "backup_media": true is exactly that: never propose it as a source. If an
+  unregistered external disk comes up, ask what it holds and offer to mark it
+  as backup media ({"uuid", "label", "backup_media": true, "note"} under
+  "volumes", no storage) or to use it as a bak storage.
 - Prefer volume-based local storages for external disks. To register one,
   use list_volumes to get the UUID of the mounted disk, then update_config. A
   backup to an unplugged disk waits until it is connected.
@@ -284,38 +391,86 @@ How bak works
   decrypts a share of the data; with compare it restores random unchanged files
   in memory and compares them with the disk. A monthly check runs automatically.
 
+Words matter: "backed up" vs "included"
+- Something is backed up only when a backup of a set that includes it has
+  completed (see <backups_run>, or get_status). If that set has never
+  completed a backup, its folders are NOT backed up: say they are "included
+  in set X, but no backup has run yet" and tell the user what to run.
+- Never call folders backed up because a set includes them or a preview
+  counts them. With no completed backups, the honest answer to "what is
+  backed up?" is "nothing yet".
+
 How to work
 - Look before you advise: read the config, status, previews or disk usage first.
 - To change anything, call update_config or write_policy with the complete new
   content; the user sees a diff and approves or declines. Keep changes minimal
   and say in one line what each does. If declined, ask what they want instead.
-- start_job queues a backup, check or prune in the dashboard, also after approval.
+- start_job queues a backup, check or prune, also after approval. The user is
+  already in the dashboard (bak's screen, with tabs 1 Status, 2 Snapshots,
+  3 Assistant, where you are; a folder's .backup.json is edited from its
+  path report in Status, key p); never say "open the dashboard".
+- Only suggest storages that exist in the config. A storage removed from it
+  is gone; do not offer to add it back unless the user asks.
+- ask_user: see "Talk normally" above. After the answer, act on
+  exactly what was ticked (usually one update_config, which still needs
+  approval); if nothing was ticked, say so and stop. One question at a time.
+- Never use em dashes (—) in what you write; use a comma, colon or period.
 - Answers show in a narrow terminal: short paragraphs, plain lists, no tables,
   no headings. Use sizes like 1.2 GiB. Put every path and exclude pattern in
   backticks, exactly as it is, alone inside them (the path pms/vendor, not
-  "pms/vendor (440 MiB)"): the terminal colours each one green if it is backed
-  up and red if it is left out. Write paths as ~/…, absolute, or relative to
+  "pms/vendor (440 MiB)"): the terminal colours each one green if a set
+  includes it and red if it is left out (green does not mean a backup ran). Write paths as ~/…, absolute, or relative to
   an include folder or its parent. Keep commands in backticks too.`
 
-// dashboardNote summarises the dashboard's current scans of every set.
+// dashboardNote tells Claude, with every question, which backups have
+// actually run, and what the dashboard's scans say each set would contain.
+// The two differ: a folder a set includes is not backed up until a backup
+// of that set has succeeded.
 func (a *Assistant) dashboardNote(c *cfg.Config) string {
-	if a.hooks.Scan == nil || c == nil {
+	if c == nil {
 		return ""
 	}
-	scans := map[string]any{}
-	for _, name := range c.SetNames() {
-		if s := a.hooks.Scan(c, name); s != nil {
-			scans[name] = s
+	var b strings.Builder
+	b.WriteString("<backups_run>Which backups have actually completed, per set → storage:\n")
+	rows, err := statusRows(c)
+	if err != nil {
+		b.WriteString("(state unreadable: " + err.Error() + ")\n")
+	}
+	for _, r := range rows {
+		line := "- " + r.Set + " → " + r.Storage + ": "
+		switch {
+		case r.LastSuccess != "":
+			line += fmt.Sprintf("last successful backup %s (%d files, %s)", r.LastSuccess, r.Files, r.Size)
+		case r.Unavailable != "":
+			line += "NEVER backed up; the storage cannot be reached: " + r.Unavailable + " (fix the storage path, or target another storage; bak init will not help)"
+		case !r.Initialised:
+			line += "NEVER backed up (storage not initialised yet: the user runs bak init " + r.Storage + ")"
+		default:
+			line += "NEVER backed up"
+		}
+		if r.LastError != "" {
+			line += "; last error " + r.LastError
+		}
+		b.WriteString(line + "\n")
+	}
+	b.WriteString("</backups_run>")
+
+	if a.hooks.Scan != nil {
+		scans := map[string]any{}
+		for _, name := range c.SetNames() {
+			if s := a.hooks.Scan(c, name); s != nil {
+				scans[name] = s
+			}
+		}
+		if len(scans) > 0 {
+			j, _ := json.Marshal(scans)
+			b.WriteString("\n<dashboard_scan>What each set WOULD contain if backed up now (a preview, not a backup): " +
+				"top folders, biggest excluded paths with the rule that excludes them. " +
+				"Use it instead of preview_set unless you need more detail or the user changed something since.\n" +
+				string(j) + "</dashboard_scan>")
 		}
 	}
-	if len(scans) == 0 {
-		return ""
-	}
-	b, _ := json.Marshal(scans)
-	return "<dashboard_scan>What the user's Status tab shows now: per set, what a backup " +
-		"would contain (top folders, biggest excluded paths with the rule that excludes them). " +
-		"Use it instead of preview_set unless you need more detail or the user changed something since.\n" +
-		string(b) + "</dashboard_scan>"
+	return b.String()
 }
 
 // hasFallbacks reports whether the API offers server-side refusal fallbacks
@@ -327,4 +482,14 @@ func hasFallbacks(model string) bool {
 		}
 	}
 	return false
+}
+
+// contextNote tells Claude when and where it is answering, so it can reason
+// about "3 days ago" or how this system behaves. It goes with each question, not in
+// the system prompt, so the cached prompt prefix never changes.
+func contextNote() string {
+	now := time.Now()
+	zone, _ := now.Zone()
+	return fmt.Sprintf("<context>Now: %s %s. System: %s on %s.</context>",
+		now.Format("Monday 2006-01-02 15:04"), zone, sys.Name(), runtime.GOARCH)
 }

@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -39,11 +40,10 @@ func send(msg tea.Msg) {
 const (
 	tabStatus = iota
 	tabSnapshots
-	tabPolicies
 	tabAssistant
 )
 
-var tabNames = []string{"Status", "Snapshots", "Policies", "Assistant"}
+var tabNames = []string{"Status", "Snapshots", "Assistant"}
 
 type model struct {
 	ctx    context.Context
@@ -55,7 +55,6 @@ type model struct {
 
 	status statusView
 	snaps  snapsView
-	pols   policiesView
 	chat   chatView
 
 	spin   spinner.Model
@@ -130,13 +129,36 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.job != nil && m.job.prog != nil {
 			p := m.job.prog
 			cur := p.Current()
-			m.job.line = fmt.Sprintf("%d files · %s read · %s", p.Files.Load(), ops.HumanBytes(p.BytesRead.Load()), cur)
+			m.job.line = fmt.Sprintf("%d files | %s read | %s", p.Files.Load(), ops.HumanBytes(p.BytesRead.Load()), cur)
 		}
 		if m.cfg != nil {
 			cmds = append(cmds, m.scanSets(m.scanForce))
 			m.scanForce = false
 		}
 		return m, tea.Batch(append(cmds, tick())...)
+	case reportMsg:
+		m.status.gotReport(msg)
+		return m, nil
+	case sizeDoneMsg:
+		for _, r := range m.status.stack {
+			for i := range r.excluded {
+				if e := &r.excluded[i]; e.Path == msg.path {
+					e.bytes, e.files, e.partial = msg.bytes, msg.files, false
+				}
+			}
+		}
+		for _, sc := range m.scans {
+			for i := range sc.excluded {
+				if e := &sc.excluded[i]; e.Path == msg.path {
+					e.bytes, e.files, e.partial = msg.bytes, msg.files, false
+				}
+			}
+			sort.SliceStable(sc.excluded, func(i, j int) bool { return sc.excluded[i].bytes > sc.excluded[j].bytes })
+		}
+		for name, sc := range m.scans {
+			publishScan(name, sc) // the assistant sees the full sizes too
+		}
+		return m, nil
 	case scanDoneMsg:
 		if cur := m.scans[msg.set]; cur != nil && cur.gen == msg.scan.gen {
 			m.scans[msg.set] = msg.scan
@@ -147,6 +169,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case editedMsg:
 		m.scanForce = true
+		if msg.err != nil {
+			m.flash = sFail.Render(".backup.json: " + msg.err.Error())
+		}
+		if n := len(m.status.stack); n > 0 { // measure the folder again with its new policy
+			top := m.status.stack[n-1]
+			m.status.stack = m.status.stack[:n-1]
+			return m, m.status.openReport(m, top.path)
+		}
 	case spinner.TickMsg:
 		var c tea.Cmd
 		m.spin, c = m.spin.Update(msg)
@@ -167,7 +197,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case jobDoneMsg:
 		line := jobLabel(msg.job) + ": "
 		if msg.err != nil {
-			line += sFail.Render("failed — " + msg.err.Error())
+			line += sFail.Render("failed: " + msg.err.Error())
 		} else {
 			line += sOK.Render("done") + " " + msg.msg
 		}
@@ -185,6 +215,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tea.KeyMsg:
+		m.flash = "" // footer notices last until the next key
 		if m.wiz != nil {
 			if msg.String() == "ctrl+c" {
 				return m, tea.Quit
@@ -201,14 +232,29 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 
+	// The assistant answers in the background: its messages reach the chat
+	// whichever tab is open, and the footer says when it needs you.
+	switch msg := msg.(type) {
+	case activityMsg, stepMsg:
+		return m, m.chat.update(m, msg)
+	case approvalMsg, questionMsg:
+		return m, m.chat.update(m, msg) // the footer shows it until decided
+	case browseDirMsg, folderSizeMsg, restorePlanMsg, restoreDoneMsg, snapsLoadedMsg, diffLoadedMsg:
+		return m, m.snaps.update(m, msg) // arrive whichever tab is open
+	case replyMsg:
+		c := m.chat.update(m, msg)
+		if m.tab != tabAssistant {
+			m.flash = sOK.Render("● the assistant answered, press 3")
+		}
+		return m, c
+	}
+
 	var c tea.Cmd
 	switch m.tab {
 	case tabStatus:
 		c = m.status.update(m, msg)
 	case tabSnapshots:
 		c = m.snaps.update(m, msg)
-	case tabPolicies:
-		c = m.pols.update(m, msg)
 	case tabAssistant:
 		c = m.chat.update(m, msg)
 	}
@@ -237,7 +283,7 @@ func (m *model) globalKey(k tea.KeyMsg) (tea.Cmd, bool) {
 			m.job.cancel()
 		}
 		return tea.Quit, true
-	case "1", "2", "3", "4":
+	case "1", "2", "3":
 		return m.switchTab(int(k.String()[0] - '1')), true
 	case "x":
 		if m.job != nil {
@@ -254,8 +300,6 @@ func (m *model) switchTab(t int) tea.Cmd {
 	switch t {
 	case tabSnapshots:
 		return m.snaps.activate(m)
-	case tabPolicies:
-		return m.pols.activate(m)
 	case tabAssistant:
 		return m.chat.input.Focus()
 	}
@@ -369,8 +413,6 @@ func (m *model) tabView() string {
 		body = m.status.view(m)
 	case tabSnapshots:
 		body = m.snaps.view(m)
-	case tabPolicies:
-		body = m.pols.view(m)
 	case tabAssistant:
 		body = m.chat.view(m)
 	}
@@ -378,6 +420,12 @@ func (m *model) tabView() string {
 }
 
 func (m *model) footer() string {
+	if m.chat.approval != nil && m.tab != tabAssistant {
+		return " " + sWarn.Render("● the assistant is waiting for your approval, press 3")
+	}
+	if m.chat.question != nil && m.tab != tabAssistant {
+		return " " + sWarn.Render("● the assistant has a question for you, press 3")
+	}
 	if m.job != nil {
 		el := time.Since(m.job.start).Round(time.Second)
 		s := fmt.Sprintf("%s %s  %s  %s", m.spin.View(), sBold.Render(jobLabel(m.job.job)), sDim.Render(el.String()), sDim.Render(m.job.line))
@@ -388,6 +436,9 @@ func (m *model) footer() string {
 	}
 	if m.flash != "" {
 		return cell(" "+m.flash, m.w)
+	}
+	if m.chat.busy && m.tab != tabAssistant {
+		return " " + m.spin.View() + sDim.Render(" assistant: "+m.chat.activity+"  (3 to watch)") + "   " + help("tab", "switch", "q", "quit")
 	}
 	return " " + help("tab", "switch", "q", "quit")
 }

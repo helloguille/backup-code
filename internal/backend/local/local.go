@@ -88,7 +88,9 @@ func (b *Local) Load(_ context.Context, h backend.Handle, length int, offset int
 }
 
 func (b *Local) Remove(_ context.Context, h backend.Handle) error {
-	err := os.Remove(b.filename(h))
+	name := b.filename(h)
+	_ = os.Chmod(name, 0o600) // files are saved read-only; Windows refuses to delete those
+	err := os.Remove(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}

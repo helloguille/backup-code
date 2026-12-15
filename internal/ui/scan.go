@@ -175,14 +175,23 @@ func measure(ctx context.Context, excl []archiver.Excluded, budget time.Duration
 		}(i, e.Path)
 	}
 	wg.Wait()
+	for i := range out {
+		if out[i].partial {
+			if full, ok := fullSizes.get(out[i].Path); ok { // counted to the end before
+				out[i].bytes, out[i].files, out[i].partial = full.bytes, full.files, false
+			} else {
+				go measureFully(out[i].Path)
+			}
+		}
+	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].bytes > out[j].bytes })
 	return out
 }
 
 // tilde shortens a path under the home folder.
 func tilde(p string) string {
-	if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(p, home+"/") {
-		return "~" + p[len(home):]
+	if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(p, home+string(filepath.Separator)) {
+		return "~" + filepath.ToSlash(p[len(home):])
 	}
 	return p
 }
@@ -254,4 +263,70 @@ func scanForAssistant(c *cfg.Config, set string) any {
 		"biggest_left_out": left,
 		"stopped_early":    s.truncated,
 	}
+}
+
+// Folders too big to count within the scan's budget are counted to the end
+// in the background, one at a time, and the result replaces the "≥" figure.
+// Counts are kept for an hour, so later scans show them at once.
+type fullSize struct {
+	bytes, files int64
+	at           time.Time
+}
+
+type sizeCache struct {
+	sync.Mutex
+	m       map[string]fullSize
+	running map[string]bool
+}
+
+var fullSizes = &sizeCache{m: map[string]fullSize{}, running: map[string]bool{}}
+
+func (c *sizeCache) get(p string) (fullSize, bool) {
+	c.Lock()
+	defer c.Unlock()
+	f, ok := c.m[p]
+	return f, ok && time.Since(f.at) < time.Hour
+}
+
+var fullSem = make(chan struct{}, 1)
+
+// sizeDoneMsg carries a folder's complete size to the dashboard.
+type sizeDoneMsg struct {
+	path         string
+	bytes, files int64
+}
+
+func measureFully(p string) {
+	fullSizes.Lock()
+	if fullSizes.running[p] {
+		fullSizes.Unlock()
+		return
+	}
+	fullSizes.running[p] = true
+	fullSizes.Unlock()
+	defer func() { fullSizes.Lock(); delete(fullSizes.running, p); fullSizes.Unlock() }()
+	fullSem <- struct{}{}
+	defer func() { <-fullSem }()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	var n, files int64
+	err := filepath.WalkDir(p, func(_ string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err == nil && d.Type().IsRegular() {
+			files++
+			if info, err := d.Info(); err == nil {
+				n += info.Size()
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return
+	}
+	fullSizes.Lock()
+	fullSizes.m[p] = fullSize{bytes: n, files: files, at: time.Now()}
+	fullSizes.Unlock()
+	send(sizeDoneMsg{path: p, bytes: n, files: files})
 }

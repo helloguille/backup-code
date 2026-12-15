@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/helloguille/bak/internal/sys"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"text/tabwriter"
 	"time"
@@ -127,11 +127,7 @@ func first2[T any](s []T, n int) []T {
 }
 
 func editFile(p string) error {
-	ed := os.Getenv("EDITOR")
-	if ed == "" {
-		ed = "vi"
-	}
-	c := exec.Command("sh", "-c", ed+` "$1"`, "sh", p)
+	c := sys.EditorCommand(p)
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return c.Run()
 }

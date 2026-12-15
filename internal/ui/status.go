@@ -2,10 +2,10 @@ package ui
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/table"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	ltable "github.com/charmbracelet/lipgloss/table"
@@ -17,21 +17,11 @@ import (
 )
 
 type statusView struct {
-	cursor int
-	closed bool        // details panel hidden (it is open by default)
-	sets   table.Model // the set → storage list (Bubbles table)
-}
-
-// setTable returns the Bubbles table of sets, created on first use.
-func (v *statusView) setTable() *table.Model {
-	if v.sets.Columns() == nil {
-		st := table.DefaultStyles()
-		st.Header = sHeader.Padding(0, 1).BorderStyle(lipgloss.NormalBorder()).BorderBottom(true).BorderForeground(cFaint)
-		st.Cell = lipgloss.NewStyle().Padding(0, 1)
-		st.Selected = lipgloss.NewStyle().Bold(true).Foreground(cText).Background(cAccentBg)
-		v.sets = table.New(table.WithStyles(st), table.WithFocused(true))
-	}
-	return &v.sets
+	cursor     int
+	closed     bool          // details panel hidden (it is open by default)
+	inSet      bool          // entered the selected set: arrows move over its paths
+	pathCursor int           // selected include path inside the set
+	stack      []*pathReport // open path reports, innermost last
 }
 
 func (v *statusView) update(m *model, msg tea.Msg) tea.Cmd {
@@ -54,17 +44,37 @@ func (v *statusView) update(m *model, msg tea.Msg) tea.Cmd {
 		v.cursor = len(rows) - 1
 	}
 	r := rows[v.cursor]
+	if len(v.stack) > 0 {
+		return v.reportKey(m, k.String())
+	}
+	if v.inSet {
+		paths := ops.Includes(m.cfg.Sets[r.Set])
+		switch k.String() {
+		case "up", "k":
+			v.pathCursor = max(v.pathCursor-1, 0)
+			return nil
+		case "down", "j":
+			v.pathCursor = min(v.pathCursor+1, max(len(paths)-1, 0))
+			return nil
+		case "enter", "right", "l", "e":
+			if v.pathCursor < len(paths) {
+				return v.openReport(m, paths[v.pathCursor])
+			}
+			return nil
+		case "esc", "left", "h", "backspace":
+			v.inSet = false
+			return nil
+		}
+	}
 	switch k.String() {
 	case "up", "k":
-		v.setTable().MoveUp(1)
-		v.cursor = v.sets.Cursor()
+		v.cursor = max(v.cursor-1, 0)
 	case "down", "j":
-		v.setTable().MoveDown(1)
-		v.cursor = v.sets.Cursor()
-	case "enter", " ":
-		v.closed = !v.closed
+		v.cursor = min(v.cursor+1, len(rows)-1)
+	case "enter", "right", "l":
+		v.inSet, v.pathCursor, v.closed = true, 0, false
 	case "esc":
-		v.closed = true
+		v.closed = !v.closed
 	case "b":
 		m.enqueue(assistant.Job{Kind: "backup", Set: r.Set, Storage: r.Storage})
 	case "B":
@@ -88,53 +98,80 @@ func (v *statusView) update(m *model, msg tea.Msg) tea.Cmd {
 }
 
 func (v *statusView) view(m *model) string {
+	if len(v.stack) > 0 && m.cfgErr == nil {
+		return "\n" + v.reportView(m)
+	}
 	if m.cfgErr != nil {
 		return "\n " + sFail.Render("Config problem") + "\n\n " + strings.ReplaceAll(m.cfgErr.Error(), "\n", "\n ") +
-			"\n\n " + sDim.Render("Fix it with `bak config`, or ask the assistant (tab 4) to write one with you.")
+			"\n\n " + sDim.Render("Fix it with `bak config`, or ask the assistant (tab 3) to write one with you.")
 	}
 	banner := ""
 	if n := newDisks(m.cfg); n != "" {
-		banner = "\n " + sAccent.Render("● ") + n + sDim.Render("  — press ") + sKey.Render("v") + sDim.Render(" to register") + "\n"
+		banner = "\n " + sAccent.Render("● ") + n + sDim.Render(", press ") + sKey.Render("v") + sDim.Render(" to register") + "\n"
 	}
 	rows := Rows(m.cfg, m.state, time.Now())
 	if len(rows) == 0 {
-		return banner + "\n " + sDim.Render("No sets configured yet. Ask the assistant (tab 4) or run `bak config`.")
+		return banner + "\n " + sDim.Render("No sets configured yet. Ask the assistant (tab 3) or run `bak config`.")
 	}
 	if v.cursor >= len(rows) {
 		v.cursor = len(rows) - 1
 	}
 	w := m.w - 2
-	setW, stW := 6, 7
-	for _, r := range rows {
-		setW, stW = max(setW, len(r.Set)), max(stW, len(r.Storage))
-	}
-	cols := []table.Column{{Title: "", Width: 3}, {Title: "SET", Width: setW}, {Title: "STORAGE", Width: stW},
-		{Title: "EVERY", Width: 8}, {Title: "LAST OK", Width: 10}, {Title: "NEXT", Width: 9},
-		{Title: "SIZE", Width: 10}, {Title: "FILES", Width: 8}}
-	used := 0
-	for _, c := range cols {
-		used += c.Width + 2 // cell padding
-	}
-	cols = append(cols, table.Column{Title: "STATUS", Width: max(w-used-2, 10)})
-	var trows []table.Row
+	trows := make([][]string, len(rows))
 	for i, r := range rows {
 		size, files := m.scanCells(r.Set)
-		mark := "  " // the selected row also gets a pointer, not only a highlight
-		if i == v.cursor {
-			mark = "▸ "
+		mark := "  " // the row the arrows move gets a bar, not only a highlight
+		if i == v.cursor && !v.inSet {
+			mark = "▌ "
 		}
-		trows = append(trows, table.Row{mark + healthIcon(r.Health), r.Set, r.Storage, r.Schedule, r.LastOK, r.Next, size, files, r.Status})
+		badge, detail := m.statusBadge(r)
+		last := r.LastOK
+		if r.Run != nil && !r.Run.LastSuccess.IsZero() { // what that backup added
+			last += "  +" + ops.HumanBytes(r.Run.NewBytes)
+		}
+		status := badge
+		if detail != "" {
+			status += " " + detail
+		}
+		trows[i] = []string{mark, r.Set, r.Storage, r.Schedule, last, r.Next, size, files, status}
 	}
-	t := v.setTable()
-	t.SetColumns(cols)
-	t.SetRows(trows)
-	t.SetWidth(w)
-	t.SetHeight(len(trows) + 2)
-	t.SetCursor(v.cursor)
+	mk := func() *ltable.Table {
+		return ltable.New().
+			Border(lipgloss.NormalBorder()).
+			BorderTop(false).BorderBottom(false).BorderLeft(false).BorderRight(false).
+			BorderColumn(false).BorderHeader(true).BorderStyle(lipgloss.NewStyle().Foreground(cFaint)).
+			Wrap(false).
+			Headers("", "SET", "STORAGE", "EVERY", "LAST OK", "NEXT", "SIZE", "FILES", "STATUS").
+			Rows(trows...).
+			StyleFunc(func(row, col int) lipgloss.Style {
+				st := lipgloss.NewStyle().PaddingRight(2)
+				if col == 0 {
+					st = st.PaddingRight(0)
+				}
+				switch {
+				case row == ltable.HeaderRow:
+					return st.Inherit(sHeader)
+				case row == v.cursor && col == 0 && !v.inSet:
+					return st.Inherit(selRow).Foreground(cAccent) // the bar
+				case row == v.cursor && col < 8: // the STATUS label keeps its own colours, nothing after it
+					if v.inSet { // the arrows are inside the set now: a quiet mark of where you are
+						return st.Inherit(selIdle)
+					}
+					return st.Inherit(selRow)
+				case col == 4 || col == 5:
+					return st.Foreground(cDim)
+				}
+				return st
+			})
+	}
+	t := mk()
+	if lipgloss.Width(t.String()) > w {
+		t = mk().Width(w)
+	}
 
 	var b strings.Builder
 	b.WriteString(banner)
-	b.WriteString("\n" + indent(t.View(), " ") + "\n")
+	b.WriteString("\n" + indent(t.String(), " ") + "\n")
 
 	if !v.closed {
 		b.WriteString("\n" + v.detailView(m, rows[v.cursor]))
@@ -164,11 +201,11 @@ func (v *statusView) view(m *model) string {
 			b.WriteString(" " + cell(sDim.Render(l), w) + "\n")
 		}
 	}
-	toggle := "hide details"
-	if v.closed {
-		toggle = "details"
+	if v.inSet {
+		b.WriteString("\n " + help("↑↓", "select path", "enter/→", "path report", "esc/←", "back to sets", "b", "back up", "r", "rescan"))
+	} else {
+		b.WriteString("\n " + help("↑↓", "select", "enter/→", "open set", "b", "back up", "B", "all due", "c", "check", "p", "prune", "r", "rescan", "v", "disks"))
 	}
-	b.WriteString("\n " + help("↑↓", "select", "enter", toggle, "b", "back up", "B", "all due", "c", "check", "p", "prune", "r", "rescan", "v", "disks"))
 	return b.String()
 }
 
@@ -211,31 +248,39 @@ func (v *statusView) detailView(m *model, r Row) string {
 	lines = append(lines, head, "")
 
 	if sc == nil || sc.at.IsZero() {
-		add("backs up", strings.Join(set.Include, ", "))
+		add("includes", strings.Join(set.Include, ", "))
 		lines = append(lines, "", sDim.Render("Measuring what this set would back up, with your excludes and .backup.json policies…"))
 	} else {
 		total := fmt.Sprintf("%s in %s files", sBold.Render(ops.HumanBytes(sc.bytes)), humanize.Comma(sc.files))
 		if sc.truncated {
 			total += sWarn.Render("  (scan stopped early: at least this much)")
 		}
-		add("backs up", total)
-		// Included: the include folders, then the biggest folders inside.
-		var in [][]string
+		add("includes", total)
+		// One path width for both lists, so SIZE and FILES line up across
+		// them; long paths are shortened in the middle to keep room for
+		// EXCLUDED BY.
+		pathW := 20
 		for _, d := range sc.roots {
-			in = append(in, []string{"", tilde(d.Path), ops.HumanBytes(d.Bytes), humanize.Comma(d.Files)})
+			pathW = max(pathW, len([]rune(tilde(d.Path))))
 		}
-		n := min(len(sc.largest), listN)
-		for i, d := range sc.largest[:n] {
-			label := ""
-			if i == 0 {
-				label = "by folder"
+		for _, e := range sc.excluded[:min(len(sc.excluded), listN)] {
+			pathW = max(pathW, len([]rune(tilde(e.Path)))+1)
+		}
+		pathW = max(min(pathW, width-14-12-10-34), 24)
+		// Included: the include list exactly as configured. Inside the set
+		// (enter), the arrows pick one and enter opens its full report.
+		var in [][]string
+		for i, d := range sc.roots {
+			label := tilde(d.Path)
+			if i < len(set.Include) {
+				label = set.Include[i] // as written in the config
 			}
-			in = append(in, []string{label, tilde(d.Path), ops.HumanBytes(d.Bytes), humanize.Comma(d.Files)})
+			if v.inSet && i == v.pathCursor {
+				label = "▌ " + label
+			}
+			in = append(in, []string{"", label, ops.HumanBytes(d.Bytes), humanize.Comma(d.Files)})
 		}
-		if more := len(sc.largest) - n; more > 0 {
-			in = append(in, []string{"", fmt.Sprintf("+ %d smaller folders", more), "", ""})
-		}
-		lines = append(lines, listTable(width, []string{"", "PATH", "SIZE", "FILES"}, in, sOK))
+		lines = append(lines, listTable(width, pathW, []string{"", "PATH", "SIZE", "FILES"}, in, sOK))
 
 		if len(sc.excluded) > 0 {
 			lines = append(lines, "")
@@ -243,7 +288,7 @@ func (v *statusView) detailView(m *model, r Row) string {
 			for _, e := range sc.excluded {
 				skipped += e.bytes
 			}
-			add("left out", fmt.Sprintf("%s items, at least %s", humanize.Comma(sc.exclCount), ops.HumanBytes(skipped)))
+			add("excluded", fmt.Sprintf("%s items, at least %s", humanize.Comma(sc.exclCount), ops.HumanBytes(skipped)))
 			var out [][]string
 			for _, e := range sc.excluded[:min(len(sc.excluded), listN)] {
 				size, files := ops.HumanBytes(e.bytes), humanize.Comma(e.files)
@@ -256,7 +301,7 @@ func (v *statusView) detailView(m *model, r Row) string {
 				}
 				out = append(out, []string{"", p, size, files, e.Reason + sDim.Render("  ← ") + originLabel(e.Origin, r.Set, set)})
 			}
-			lines = append(lines, listTable(width, []string{"", "PATH", "SIZE", "FILES", "EXCLUDED BY"}, out, sFail))
+			lines = append(lines, listTable(width, pathW, []string{"", "PATH", "SIZE", "FILES", "EXCLUDED BY"}, out, sFail))
 		}
 	}
 
@@ -264,17 +309,17 @@ func (v *statusView) detailView(m *model, r Row) string {
 	if len(set.Exclude) > 0 {
 		add("excludes", strings.Join(set.Exclude, "  "))
 	}
-	pol := sOK.Render("on") + sDim.Render(" — .backup.json files in every folder are applied")
+	pol := sOK.Render("on")
 	if !m.cfg.ReadPolicies(set) {
-		pol = sWarn.Render("off") + sDim.Render(" — .backup.json files are ignored")
+		pol = sWarn.Render("off")
 	}
-	add("policies", pol)
+	lines = append(lines, sDim.Render("use .backup.json: ")+pol)
 	add("keep", r.Pair.Target.Keep.String())
 	add("storage", describeStorage(m.cfg, m.cfg.Storages[r.Storage]))
 	if run := r.Run; run != nil {
 		if !run.LastSuccess.IsZero() {
-			add("last backup", fmt.Sprintf("%s · %d files, %s · stored %s new · snapshot %s", run.LastSuccess.Local().Format("2006-01-02 15:04"),
-				run.Files, ops.HumanBytes(run.Bytes), ops.HumanBytes(run.NewBytes), run.LastSnapshot))
+			add("last backup", fmt.Sprintf("%s | %s files, %s | stored %s new", Ago(time.Now(), run.LastSuccess),
+				humanize.Comma(run.Files), ops.HumanBytes(run.Bytes), ops.HumanBytes(run.NewBytes)))
 		}
 		if run.LastError != "" {
 			add("last error", sFail.Render(run.LastErrorAt.Local().Format("2006-01-02 15:04")+" "+run.LastError))
@@ -301,7 +346,7 @@ func describeStorage(c *cfg.Config, s *cfg.Storage) string {
 			if p, err := ops.LocalPath(c, s); err == nil {
 				where = p
 			}
-			return fmt.Sprintf("disk %s (%s) — %s", s.Volume, c.Volumes[s.Volume].Label, where)
+			return fmt.Sprintf("disk %s (%s), %s", s.Volume, c.Volumes[s.Volume].Label, where)
 		}
 		return "local " + s.Path
 	case "sftp":
@@ -347,11 +392,11 @@ func originLabel(origin, setName string, set *cfg.Set) string {
 	case "set":
 		return sAccent.Render(setName) + sDim.Render(" set")
 	case "":
-		return sDim.Render("—")
+		return sDim.Render("-")
 	}
 	short := tilde(origin)
 	for _, root := range ops.Includes(set) { // "airlineceo/.backup.json" under ~/webapps
-		if rel, ok := strings.CutPrefix(origin, root+"/"); ok {
+		if rel, ok := strings.CutPrefix(origin, root+string(filepath.Separator)); ok {
 			short = rel
 		}
 	}
@@ -360,52 +405,109 @@ func originLabel(origin, setName string, set *cfg.Set) string {
 
 // listTable renders a borderless Lip Gloss table whose first column holds
 // labels (dim), second column paths (pathStyle) and third onwards values.
-// It fits width: the widest column gives way first, cut rather than wrapped.
-func listTable(width int, headers []string, rows [][]string, pathStyle lipgloss.Style) string {
-	mk := func() *ltable.Table {
-		return ltable.New().
-			Border(lipgloss.HiddenBorder()).
-			BorderTop(false).BorderBottom(false).BorderLeft(false).BorderRight(false).
-			BorderColumn(false).BorderHeader(false).
-			Wrap(false).
-			Headers(headers...).Rows(rows...).
-			StyleFunc(func(row, col int) lipgloss.Style {
-				st := lipgloss.NewStyle().PaddingRight(2)
-				switch {
-				case col == 0:
-					st = st.Width(14).Foreground(cDim) // labels: "by folder", lined up with the panel's labels
-				case row == ltable.HeaderRow:
-					st = st.Inherit(sHeader)
-				case col == 1 && strings.HasPrefix(rows[row][1], "+ "):
-					st = st.Foreground(cDim)
-				case col == 1:
-					st = st.Inherit(pathStyle)
-				case col == 3:
-					st = st.Foreground(cDim)
-				}
-				return st
-			})
+// Columns have fixed widths (labels 14, paths pathW, SIZE 12, FILES 10), so
+// tables drawn with the same pathW line up under each other.
+func listTable(width, pathW int, headers []string, rows [][]string, pathStyle lipgloss.Style) string {
+	for _, r := range rows {
+		r[1] = shortenMiddle(r[1], pathW)
 	}
-	t := mk()
-	if lipgloss.Width(t.String()) > width {
-		t = mk().Width(width)
-	}
-	return t.String()
+	return ltable.New().
+		Border(lipgloss.HiddenBorder()).
+		BorderTop(false).BorderBottom(false).BorderLeft(false).BorderRight(false).
+		BorderColumn(false).BorderHeader(false).
+		Wrap(false).
+		Headers(headers...).Rows(rows...).
+		StyleFunc(func(row, col int) lipgloss.Style {
+			st := lipgloss.NewStyle()
+			selected := row >= 0 && row < len(rows) && strings.HasPrefix(rows[row][1], "▌ ")
+			if selected && col > 0 { // the whole row, like the selected set
+				st = st.Inherit(selRow)
+			}
+			switch col {
+			case 0:
+				st = st.Width(14).Foreground(cDim) // labels, lined up with the panel's labels
+			case 1:
+				st = st.Width(pathW + 2)
+			case 2:
+				st = st.Width(12)
+			case 3:
+				st = st.Width(10)
+			}
+			switch {
+			case col == 0:
+			case row == ltable.HeaderRow:
+				st = st.Inherit(sHeader)
+			case col == 1 && (strings.HasSuffix(rows[row][1], "more folders") || strings.HasSuffix(rows[row][1], "(files directly in it)")):
+				st = st.Foreground(cDim)
+			case selected:
+			case col == 1:
+				st = st.Inherit(pathStyle)
+			case col == 3:
+				st = st.Foreground(cDim)
+			}
+			return st
+		}).String()
 }
 
-// healthIcon is a plain-text health mark (table cells are plain text).
-func healthIcon(h health) string {
-	switch h {
-	case healthOK:
-		return "✓"
-	case healthDue:
-		return "•"
-	case healthWarn:
-		return "!"
-	case healthFail:
-		return "✗"
+// shortenMiddle cuts a long path to n runes, keeping both ends:
+// ~/Pictures/Photos Library…/storage/tmp/
+func shortenMiddle(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n || n < 8 {
+		return s
 	}
-	return "·"
+	head := (n - 1) / 2
+	return string(r[:head]) + "…" + string(r[len(r)-(n-1-head):])
+}
+
+// selRow is the row the arrows move; selIdle a selection you came from.
+var (
+	selRow  = lipgloss.NewStyle().Bold(true).Foreground(cText).Background(cAccentBg)
+	selIdle = lipgloss.NewStyle().Foreground(cText).Background(lipgloss.AdaptiveColor{Light: "#ECECF2", Dark: "#2A2A36"})
+)
+
+// badge draws a short status word on a coloured background.
+func badge(word string, bg lipgloss.TerminalColor) string {
+	return lipgloss.NewStyle().Bold(true).Padding(0, 1).
+		Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#16161E"}).Background(bg).Render(word)
+}
+
+var cGrey = lipgloss.AdaptiveColor{Light: "#9A9AB0", Dark: "#6E6E86"}
+
+// statusBadge gives the STATUS cell of a row: a coloured word (OK, DUE,
+// WARN, FAILED, RUNNING, QUEUED, NEVER RUN, OFFLINE) and the detail after it.
+func (m *model) statusBadge(r Row) (string, string) {
+	j := assistant.Job{Kind: "backup", Set: r.Set, Storage: r.Storage}
+	if m.job != nil && m.job.job == j {
+		return badge("RUNNING", cAccent), "since " + Ago(time.Now(), m.job.start)
+	}
+	for _, q := range m.queue {
+		if q == j {
+			return badge("QUEUED", cAccent), "waits for the current job"
+		}
+	}
+	detail := r.Status
+	if r.Run != nil && !r.Run.LastSuccess.IsZero() {
+		detail = "" // sizes and times have their own columns
+		if r.Run.Warnings > 0 {
+			detail = fmt.Sprintf("%d files could not be read", r.Run.Warnings)
+		}
+	}
+	switch {
+	case strings.HasPrefix(r.Status, "FAILED "):
+		return badge("FAILED", cFail), strings.TrimPrefix(r.Status, "FAILED ")
+	case r.Health == healthFail:
+		return badge("SETUP", cFail), r.Status
+	case !strings.HasPrefix(r.Status, "ok") && r.Status != "not run yet" && r.Health == healthNever:
+		return badge("OFFLINE", cGrey), r.Status // waiting for a disk, folder not found
+	case r.Health == healthNever:
+		return badge("NEVER RUN", cGrey), sDim.Render("press b to back up now")
+	case r.Health == healthWarn:
+		return badge("WARN", cWarn), detail
+	case r.Health == healthDue:
+		return badge("DUE", cWarn), detail
+	}
+	return badge("OK", cOK), detail
 }
 
 // indent prefixes every line of s.

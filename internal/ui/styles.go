@@ -55,7 +55,7 @@ func help(pairs ...string) string {
 	for i := 0; i+1 < len(pairs); i += 2 {
 		parts = append(parts, sKey.Render(pairs[i])+" "+sDim.Render(pairs[i+1]))
 	}
-	return strings.Join(parts, sDim.Render("  ·  "))
+	return strings.Join(parts, sDim.Render("  |  "))
 }
 
 // cell pads or cuts s to width w (display width).

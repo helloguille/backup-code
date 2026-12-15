@@ -45,15 +45,17 @@ type diskRow struct {
 	registered string // volume name if already registered
 	reason     string // why it cannot be picked
 	picked     bool
+	media      bool // register as backup media, not as a bak destination
 	hasRepo    bool // a bak repository already exists in <mount>/bak
 }
 
 // volForm registers one disk. The name is used for both the volume and the
 // storage created on it, so there is one name to remember.
 type volForm struct {
-	disk diskRow
-	name textinput.Model
-	path textinput.Model
+	disk  diskRow
+	media bool
+	name  textinput.Model
+	path  textinput.Model
 }
 
 type wizScanMsg []diskRow
@@ -78,6 +80,9 @@ func (w *volWizard) scan(now bool) tea.Cmd {
 				for n, v := range c.Volumes {
 					if strings.EqualFold(v.UUID, in.UUID) {
 						r.registered = n
+						if v.BackupMedia {
+							r.registered += " (backup media)"
+						}
 					}
 				}
 			}
@@ -114,8 +119,14 @@ func (w *volWizard) update(msg tea.Msg) tea.Cmd {
 			picked[d.in.UUID] = d.picked
 		}
 		w.disks = msg
+		media := map[string]bool{}
+		for _, d := range w.disks {
+			media[d.in.UUID] = d.media
+		}
 		for i := range w.disks {
-			w.disks[i].picked = picked[w.disks[i].in.UUID] && w.disks[i].reason == ""
+			ok := w.disks[i].reason == ""
+			w.disks[i].picked = picked[w.disks[i].in.UUID] && ok
+			w.disks[i].media = media[w.disks[i].in.UUID] && ok
 		}
 		if w.cursor >= len(w.disks) {
 			w.cursor = max(0, len(w.disks)-1)
@@ -147,13 +158,18 @@ func (w *volWizard) keyPick(k tea.KeyMsg) tea.Cmd {
 		if w.cursor < len(w.disks)-1 {
 			w.cursor++
 		}
-	case " ", "x":
+	case " ", "x", "m":
 		if len(w.disks) > 0 {
 			d := &w.disks[w.cursor]
-			if d.reason != "" {
+			switch {
+			case d.reason != "":
 				w.err = d.in.Name + ": " + d.reason
-			} else {
+			case k.String() == "m": // backup media: remembered, never backed up
+				d.media = !d.media
+				d.picked = d.media
+			default:
 				d.picked = !d.picked
+				d.media = false
 			}
 		}
 	case "esc", "q":
@@ -190,7 +206,7 @@ func slug(s string) string {
 }
 
 func newVolForm(d diskRow) *volForm {
-	f := &volForm{disk: d}
+	f := &volForm{disk: d, media: d.media}
 	mk := func(val string) textinput.Model {
 		t := textinput.New()
 		t.Prompt = ""
@@ -204,7 +220,12 @@ func newVolForm(d diskRow) *volForm {
 	return f
 }
 
-func (w *volWizard) fields() []int { return []int{fName, fPath} }
+func (w *volWizard) fields() []int {
+	if w.forms[w.form].media {
+		return []int{fName}
+	}
+	return []int{fName, fPath}
+}
 
 func (w *volWizard) focus() tea.Cmd {
 	f := w.forms[w.form]
@@ -283,13 +304,16 @@ func (w *volWizard) validate(i int) error {
 	if !validName.MatchString(name) {
 		return fmt.Errorf("volume name %q: use lowercase letters, digits and -", name)
 	}
-	if c != nil && (c.Volumes[name] != nil || c.Storages[name] != nil) {
+	if c != nil && (c.Volumes[name] != nil || (!f.media && c.Storages[name] != nil)) {
 		return fmt.Errorf("the name %q is already used", name)
 	}
 	for j, o := range w.forms {
 		if j < i && o.name.Value() == name {
 			return fmt.Errorf("two disks named %q", name)
 		}
+	}
+	if f.media {
+		return nil
 	}
 	p := strings.Trim(f.path.Value(), "/")
 	if p == "" || strings.Contains(p, "..") {
@@ -333,7 +357,11 @@ func (w *volWizard) save() error {
 	for _, f := range w.forms {
 		in := f.disk.in
 		name := f.name.Value()
-		c.Volumes[name] = &cfg.Volume{UUID: in.UUID, Label: in.Name, Size: in.Size, Added: time.Now()}
+		c.Volumes[name] = &cfg.Volume{UUID: in.UUID, Label: in.Name, Size: in.Size, Added: time.Now(), BackupMedia: f.media}
+		if f.media {
+			w.result = append(w.result, fmt.Sprintf("%s  ← %s (%s): backup media, never backed up", name, in.Name, ops.HumanBytes(in.Size)))
+			continue
+		}
 		p := strings.Trim(f.path.Value(), "/")
 		c.Storages[name] = &cfg.Storage{Type: "local", Volume: name, Path: p}
 		line := fmt.Sprintf("%s  ← %s/%s (%s)", name, in.Name, p, ops.HumanBytes(in.Size))
@@ -357,22 +385,25 @@ func (w *volWizard) view(width int) string {
 	var b strings.Builder
 	switch w.step {
 	case stepPick:
-		b.WriteString(sBold.Render("Disks") + sDim.Render("  — plug one in and it appears here") + "\n\n")
+		b.WriteString(sBold.Render("Disks") + sDim.Render(": plug one in and it appears here") + "\n\n")
 		if len(w.disks) == 0 {
 			b.WriteString(sDim.Render("  No external disks are mounted.") + "\n")
 		}
 		for i, d := range w.disks {
 			box := sDim.Render("[ ]")
-			if d.picked {
-				box = sAccent.Render("[✓]")
-			}
 			status := sOK.Render("new")
+			switch {
+			case d.media:
+				box, status = sWarn.Render("[m]"), sWarn.Render("backup media: remember it, never back it up")
+			case d.picked:
+				box, status = sAccent.Render("[✓]"), sAccent.Render("store bak backups here")
+			}
 			if d.reason != "" {
 				box = sDim.Render(" · ")
 				status = sDim.Render(d.reason)
 			}
 			if d.hasRepo && d.registered == "" {
-				status += sWarn.Render("  · has a bak repository")
+				status += sWarn.Render("  | has a bak repository")
 			}
 			line := fmt.Sprintf("%s %s %s %s  %s", box, cell(sBold.Render(d.in.Name), 22), cell(sDim.Render(d.in.FS), 6),
 				cell(fmt.Sprintf("%s free of %s", ops.HumanBytes(d.in.Free), ops.HumanBytes(d.in.Size)), 26), status)
@@ -381,7 +412,7 @@ func (w *volWizard) view(width int) string {
 			}
 			b.WriteString("  " + line + "\n")
 		}
-		b.WriteString("\n " + help("↑↓", "move", "space", "select", "enter", "register selected", "esc", "close"))
+		b.WriteString("\n " + help("↑↓", "move", "space", "back up to it", "m", "it holds backups", "enter", "register", "esc", "close"))
 	case stepForm:
 		f := w.forms[w.form]
 		b.WriteString(sBold.Render(fmt.Sprintf("Register %s", f.disk.in.Name)) +
@@ -393,12 +424,21 @@ func (w *volWizard) view(width int) string {
 			}
 			b.WriteString(mark + sDim.Render(cell(label, 18)) + value + "\n")
 		}
-		row(fName, "backup volume", f.name.View())
-		row(fPath, "folder on disk", f.path.View())
+		if f.media {
+			row(fName, "name", f.name.View())
+			b.WriteString("\n  " + sDim.Render("Backup media: bak remembers this disk and never backs it up or suggests it.") + "\n")
+		} else {
+			row(fName, "backup volume", f.name.View())
+			row(fPath, "folder on disk", f.path.View())
+		}
 		b.WriteString("\n " + help("↑↓", "field", "enter", "next", "esc", "back"))
 	case stepConfirm:
 		b.WriteString(sBold.Render("Add to "+cfg.Path()) + "\n\n")
 		for _, f := range w.forms {
+			if f.media {
+				b.WriteString("  " + sBold.Render(f.name.Value()) + sDim.Render(fmt.Sprintf(" = %s, backup media  (uuid %s)", f.disk.in.Name, f.disk.in.UUID)) + "\n")
+				continue
+			}
 			b.WriteString("  " + sBold.Render(f.name.Value()) + sDim.Render(fmt.Sprintf(" → %s/%s  (uuid %s)",
 				f.disk.in.Name, strings.Trim(f.path.Value(), "/"), f.disk.in.UUID)) + "\n")
 		}

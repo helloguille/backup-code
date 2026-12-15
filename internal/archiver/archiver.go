@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/helloguille/bak/internal/bak"
@@ -79,8 +78,15 @@ func (a *Archiver) Snapshot(ctx context.Context, paths []string) (bak.ID, *bak.S
 			a.warnf("parent snapshot unreadable, reading every file: %v", err)
 		}
 	}
+	a.sum.Paths = map[string]bak.PathStat{}
 	for _, p := range paths {
+		a.mu.Lock()
+		files0, bytes0 := a.sum.TotalFiles, a.sum.TotalBytes
+		a.mu.Unlock()
 		node, err := a.saveRoot(ctx, p, parentRoot)
+		a.addSum(func(s *bak.SnapshotSummary) { // saveRoot waits for its files
+			s.Paths[p] = bak.PathStat{Files: s.TotalFiles - files0, Bytes: s.TotalBytes - bytes0}
+		})
 		if err != nil {
 			return bak.ID{}, nil, err
 		}
@@ -310,9 +316,7 @@ func nodeFromInfo(name string, fi fs.FileInfo) *bak.Node {
 		n.Type = bak.NodeFile
 		n.Size = uint64(fi.Size())
 	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-		n.Inode = st.Ino
-	}
+	n.Inode = inode(fi)
 	return n
 }
 
@@ -324,7 +328,7 @@ type vdir struct {
 }
 
 func (v *vdir) insert(path string, n *bak.Node) {
-	parts := strings.Split(strings.Trim(path, "/"), "/")
+	parts := strings.Split(strings.Trim(bak.SnapshotPath(path), "/"), "/")
 	cur := v
 	for _, p := range parts {
 		next := cur.children[p]
@@ -346,7 +350,7 @@ func (a *Archiver) saveVirtual(ctx context.Context, path string, v *vdir) (bak.I
 	sort.Strings(names)
 	for _, name := range names {
 		c := v.children[name]
-		p := filepath.Join(path, name)
+		p := strings.TrimSuffix(path, "/") + "/" + name // snapshot path
 		if c.node != nil {
 			tree.Nodes = append(tree.Nodes, c.node)
 			continue
@@ -356,7 +360,7 @@ func (a *Archiver) saveVirtual(ctx context.Context, path string, v *vdir) (bak.I
 			return bak.ID{}, err
 		}
 		n := &bak.Node{Name: name, Type: bak.NodeDir, Mode: uint32(fs.ModeDir | 0o755), Subtree: &id}
-		if fi, err := os.Lstat(p); err == nil {
+		if fi, err := os.Lstat(bak.LocalPath(p)); err == nil {
 			n = nodeFromInfo(name, fi)
 			n.Subtree = &id
 		}
@@ -365,9 +369,9 @@ func (a *Archiver) saveVirtual(ctx context.Context, path string, v *vdir) (bak.I
 	return a.repo.SaveTree(ctx, tree)
 }
 
-// findPath follows an absolute path down a snapshot's root tree.
+// findPath follows an absolute local path down a snapshot's root tree.
 func findPath(ctx context.Context, repo *repository.Repository, root *bak.Tree, path string) *bak.Node {
-	parts := strings.Split(strings.Trim(path, "/"), "/")
+	parts := strings.Split(strings.Trim(bak.SnapshotPath(path), "/"), "/")
 	t := root
 	for i, p := range parts {
 		n := t.Find(p)
