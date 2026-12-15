@@ -365,6 +365,13 @@ How bak works
   "!pattern" includes again (the last matching pattern wins, and nothing inside
   an excluded folder can be included again); "#" starts a comment. One addition:
   "~/x" is an absolute path in the home folder.
+  Order, for "last match wins": global_exclude, then the set's exclude, then
+  .backup.json files from the outermost folder inwards, so a folder's
+  "!pattern" overrides the global and set rules for that folder. To keep one
+  file of an excluded folder, exclude its contents ("logs/*") and then
+  "!logs/keep.txt"; with "logs/" the folder itself is gone. Prefer anchored
+  patterns ("/log/"): a plain "log/" also matches library folders such as
+  vendor/psr/log.
 - A .backup.json in any folder applies to it and everything below:
   {"skip": bool, "exclude": [patterns relative to that folder], "only_storages": [..],
   "skip_storages": [..], "max_file_size": "500MB", "note": "why"}.
