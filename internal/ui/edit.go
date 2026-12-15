@@ -11,7 +11,10 @@ import (
 )
 
 // editedMsg reports that the editor closed on a .backup.json.
-type editedMsg struct{ err error }
+type editedMsg struct {
+	err    error
+	config bool // the config was edited: load it again
+}
 
 // editPolicy opens dir/.backup.json in $EDITOR (creating it from a
 // template) and checks it afterwards.
@@ -30,4 +33,22 @@ func editPolicy(dir string) tea.Cmd {
 		}
 		return editedMsg{err: err}
 	})
+}
+
+// editRule opens the file an exclusion comes from: a .backup.json, or the
+// config for global and set excludes.
+func editRule(origin string) tea.Cmd {
+	switch origin {
+	case "":
+		return nil
+	case "global", "set":
+		c := sys.EditorCommand(cfg.Path())
+		return tea.ExecProcess(c, func(err error) tea.Msg {
+			if err == nil {
+				_, err = cfg.Load()
+			}
+			return editedMsg{err: err, config: true}
+		})
+	}
+	return editPolicy(filepath.Dir(origin))
 }

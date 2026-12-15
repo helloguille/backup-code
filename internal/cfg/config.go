@@ -22,7 +22,7 @@ type Config struct {
 	GlobalExclude []string            `json:"global_exclude,omitempty"`
 	// Policies: read the .backup.json file of every folder (default true).
 	Policies *bool `json:"policies,omitempty"`
-	// Manifest: after each backup, write MANIFEST.txt and manifest.json to
+	// Manifest: after each backup, write manifest.json to
 	// the storage, unencrypted, listing snapshots, dates, folders and file
 	// counts, so anyone can see what is there without bak (default true).
 	Manifest  *bool           `json:"manifest,omitempty"`

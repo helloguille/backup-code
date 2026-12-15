@@ -1,11 +1,11 @@
 //go:build !darwin && !linux && !windows
 
-package main
+package sched
 
 import "errors"
 
-func installSchedule(string) (string, error) {
+func Install(string) (string, error) {
 	return "", errors.New("no scheduler support on this system; run `bak backup --due` from cron")
 }
 
-func uninstallSchedule() error { return nil }
+func Uninstall() error { return nil }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/anthropics/anthropic-sdk-go/v2/packages/param"
+	"github.com/helloguille/bak/internal/sched"
 	"github.com/helloguille/bak/internal/sys"
 	"os"
 	"runtime"
@@ -386,6 +387,15 @@ How bak works
 - Each storage holds one repository; a storage must be initialised once with
   "bak init <storage>" in a terminal (it asks for the password). You never see
   or handle passwords; tell the user to run that command when needed.
+- Scheduled backups only happen when bak's hourly job is installed and
+  running (see <automatic_backups>). Whenever you talk about when something
+  is backed up next, or about schedules, say whether it is running. If it is
+  not, a "next" time is only when the backup becomes due: nothing will start
+  it. The user turns it on with "bak schedule install" in a terminal, or with
+  S in the Overview tab. When it runs, get_status gives ExpectedStart: the
+  time the backup will actually start (the first hourly check after it is
+  due), with its conditions. Answer "when will X be backed up next" with
+  that time, not with NextRun alone.
 - Retention ("keep") runs after each backup, then unused data is pruned.
 - Verification: "check" proves structure; with read_data it downloads and
   decrypts a share of the data; with compare it restores random unchanged files
@@ -406,9 +416,9 @@ How to work
   content; the user sees a diff and approves or declines. Keep changes minimal
   and say in one line what each does. If declined, ask what they want instead.
 - start_job queues a backup, check or prune, also after approval. The user is
-  already in the dashboard (bak's screen, with tabs 1 Status, 2 Snapshots,
-  3 Assistant, where you are; a folder's .backup.json is edited from its
-  path report in Status, key p); never say "open the dashboard".
+  already in the dashboard (bak's screen, with tabs 1 Overview, 2 Snapshots,
+  3 Disks, 4 Assistant, where you are; a folder's .backup.json is edited from its
+  path report in Overview, key p); never say "open the dashboard".
 - Only suggest storages that exist in the config. A storage removed from it
   is gone; do not offer to add it back unless the user asks.
 - ask_user: see "Talk normally" above. After the answer, act on
@@ -453,7 +463,8 @@ func (a *Assistant) dashboardNote(c *cfg.Config) string {
 		}
 		b.WriteString(line + "\n")
 	}
-	b.WriteString("</backups_run>")
+	b.WriteString("</backups_run>\n")
+	b.WriteString(automaticNote(sched.Get(), time.Now()))
 
 	if a.hooks.Scan != nil {
 		scans := map[string]any{}
@@ -492,4 +503,22 @@ func contextNote() string {
 	zone, _ := now.Zone()
 	return fmt.Sprintf("<context>Now: %s %s. System: %s on %s.</context>",
 		now.Format("Monday 2006-01-02 15:04"), zone, sys.Name(), runtime.GOARCH)
+}
+
+// automaticNote tells Claude whether scheduled backups actually run.
+func automaticNote(s sched.Status, now time.Time) string {
+	var st string
+	switch {
+	case !s.Installed:
+		st = "NOT INSTALLED: no backup runs on its own; schedules and next times only say when a backup is due"
+	case !s.Loaded:
+		st = "installed (" + s.Where + ") but NOT ACTIVE in the system scheduler: no backup runs on its own"
+	case s.LastCheck.IsZero():
+		st = "installed and active (" + s.Where + "), but it has not run yet"
+	case !s.Running(now):
+		st = "installed (" + s.Where + ") but its last hourly check was " + s.LastCheck.Local().Format("2006-01-02 15:04") + ": it is not running as expected (asleep, or failing)"
+	default:
+		st = "RUNNING (" + s.Where + "), checks hourly; last check " + s.LastCheck.Local().Format("15:04")
+	}
+	return "<automatic_backups>" + st + "</automatic_backups>"
 }

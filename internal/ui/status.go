@@ -2,6 +2,8 @@ package ui
 
 import (
 	"fmt"
+	"github.com/helloguille/bak/internal/sched"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -9,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	ltable "github.com/charmbracelet/lipgloss/table"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/dustin/go-humanize"
 	"github.com/helloguille/bak/internal/assistant"
 	"github.com/helloguille/bak/internal/cfg"
@@ -20,7 +23,8 @@ type statusView struct {
 	cursor     int
 	closed     bool          // details panel hidden (it is open by default)
 	inSet      bool          // entered the selected set: arrows move over its paths
-	pathCursor int           // selected include path inside the set
+	pathCursor int           // selected row inside the set: include paths, then excluded ones
+	exclShown  int           // excluded rows on screen, set by detailView
 	stack      []*pathReport // open path reports, innermost last
 }
 
@@ -29,9 +33,8 @@ func (v *statusView) update(m *model, msg tea.Msg) tea.Cmd {
 	if !ok {
 		return nil
 	}
-	if k.String() == "v" {
-		m.wiz = newVolWizard()
-		return m.wiz.init()
+	if k.String() == "v" { // the disks live in their own tab now
+		return m.switchTab(tabDisks)
 	}
 	if m.cfg == nil {
 		return nil
@@ -49,16 +52,27 @@ func (v *statusView) update(m *model, msg tea.Msg) tea.Cmd {
 	}
 	if v.inSet {
 		paths := ops.Includes(m.cfg.Sets[r.Set])
+		excl := v.selectedExcl(m, r.Set, len(paths))
 		switch k.String() {
 		case "up", "k":
 			v.pathCursor = max(v.pathCursor-1, 0)
 			return nil
 		case "down", "j":
-			v.pathCursor = min(v.pathCursor+1, max(len(paths)-1, 0))
+			v.pathCursor = min(v.pathCursor+1, max(len(paths)+v.exclShown-1, 0))
 			return nil
 		case "enter", "right", "l", "e":
-			if v.pathCursor < len(paths) {
+			if excl != nil {
+				return v.openExcluded(m, *excl)
+			} else if v.pathCursor < len(paths) {
 				return v.openReport(m, paths[v.pathCursor])
+			}
+			return nil
+		case "p":
+			if excl != nil {
+				return editRule(excl.Origin)
+			}
+			if v.pathCursor < len(paths) {
+				return editPolicy(paths[v.pathCursor])
 			}
 			return nil
 		case "esc", "left", "h", "backspace":
@@ -77,6 +91,10 @@ func (v *statusView) update(m *model, msg tea.Msg) tea.Cmd {
 		v.closed = !v.closed
 	case "b":
 		m.enqueue(assistant.Job{Kind: "backup", Set: r.Set, Storage: r.Storage})
+	case "S":
+		if !m.auto.Running(time.Now()) {
+			return installAuto()
+		}
 	case "B":
 		due := ops.Due(m.cfg, m.state, time.Now())
 		for _, p := range due {
@@ -103,15 +121,16 @@ func (v *statusView) view(m *model) string {
 	}
 	if m.cfgErr != nil {
 		return "\n " + sFail.Render("Config problem") + "\n\n " + strings.ReplaceAll(m.cfgErr.Error(), "\n", "\n ") +
-			"\n\n " + sDim.Render("Fix it with `bak config`, or ask the assistant (tab 3) to write one with you.")
+			"\n\n " + sDim.Render("Fix it with `bak config`, or ask the assistant (tab 4) to write one with you.")
 	}
 	banner := ""
 	if n := newDisks(m.cfg); n != "" {
-		banner = "\n " + sAccent.Render("● ") + n + sDim.Render(", press ") + sKey.Render("v") + sDim.Render(" to register") + "\n"
+		banner = "\n " + sAccent.Render("● ") + n + sDim.Render(", press ") + sKey.Render("3") + sDim.Render(" to register") + "\n"
 	}
+	banner = "\n " + autoLine(m.auto, time.Now()) + "\n" + banner
 	rows := Rows(m.cfg, m.state, time.Now())
 	if len(rows) == 0 {
-		return banner + "\n " + sDim.Render("No sets configured yet. Ask the assistant (tab 3) or run `bak config`.")
+		return banner + "\n " + sDim.Render("No sets configured yet. Ask the assistant (tab 4) or run `bak config`.")
 	}
 	if v.cursor >= len(rows) {
 		v.cursor = len(rows) - 1
@@ -125,6 +144,7 @@ func (v *statusView) view(m *model) string {
 			mark = "▌ "
 		}
 		badge, detail := m.statusBadge(r)
+		r.Next = m.expectedNext(r)
 		last := r.LastOK
 		if r.Run != nil && !r.Run.LastSuccess.IsZero() { // what that backup added
 			last += "  +" + ops.HumanBytes(r.Run.NewBytes)
@@ -202,9 +222,13 @@ func (v *statusView) view(m *model) string {
 		}
 	}
 	if v.inSet {
-		b.WriteString("\n " + help("↑↓", "select path", "enter/→", "path report", "esc/←", "back to sets", "b", "back up", "r", "rescan"))
+		if rows := Rows(m.cfg, m.state, time.Now()); v.cursor < len(rows) && v.selectedExcl(m, rows[v.cursor].Set, len(ops.Includes(m.cfg.Sets[rows[v.cursor].Set]))) != nil {
+			b.WriteString("\n " + help("↑↓", "select path", "enter/→", "path report", "p", "edit the rule", "esc/←", "back to sets", "r", "rescan"))
+		} else {
+			b.WriteString("\n " + help("↑↓", "select path", "enter/→", "path report", "p", "edit .backup.json", "esc/←", "back to sets", "b", "back up", "r", "rescan"))
+		}
 	} else {
-		b.WriteString("\n " + help("↑↓", "select", "enter/→", "open set", "b", "back up", "B", "all due", "c", "check", "p", "prune", "r", "rescan", "v", "disks"))
+		b.WriteString("\n " + help("↑↓", "select", "enter/→", "open set", "b", "back up", "B", "all due", "S", "automatic", "c", "check", "p", "prune", "r", "rescan"))
 	}
 	return b.String()
 }
@@ -233,23 +257,24 @@ func (v *statusView) detailView(m *model, r Row) string {
 	sc := m.scans[r.Set]
 	// Fit the two lists into the screen: what is left after the table,
 	// the fixed lines of this panel and the help line.
-	used := len(m.cfg.Pairs()) + 4 + 2 + 2 + 16
+	used := len(m.cfg.Pairs()) + 4 + 2 + 2 + 19
 	if newDisks(m.cfg) != "" {
 		used += 2
 	}
 	listN := max(2, (m.bodyHeight()-used)/2)
-	head := sDim.Render("set ") + sKey.Render(r.Set) + sDim.Render("  →  storage ") + sBold.Render(r.Storage)
+	label, _ := m.statusBadge(r)
+	head := label + "  " + sDim.Render("set ") + sKey.Render(r.Set) + sDim.Render("  →  storage ") + sBold.Render(r.Storage)
 	if sc != nil && !sc.at.IsZero() {
 		head += sDim.Render(fmt.Sprintf("   scanned %s in %s", sc.at.Local().Format("15:04"), sc.took.Round(time.Second)))
 	}
-	if sc != nil && sc.running {
-		head += sDim.Render("   " + m.spin.View() + " scanning…")
+	if sc != nil && sc.running && !sc.at.IsZero() { // a rescan: the old numbers stay meanwhile
+		head += "   " + m.spin.View() + sDim.Render(" scanning again…")
 	}
 	lines = append(lines, head, "")
 
 	if sc == nil || sc.at.IsZero() {
 		add("includes", strings.Join(set.Include, ", "))
-		lines = append(lines, "", sDim.Render("Measuring what this set would back up, with your excludes and .backup.json policies…"))
+		lines = append(lines, "", m.spin.View()+" scanning"+sDim.Render(": what this set would back up, with your excludes and .backup.json policies…"))
 	} else {
 		total := fmt.Sprintf("%s in %s files", sBold.Render(ops.HumanBytes(sc.bytes)), humanize.Comma(sc.files))
 		if sc.truncated {
@@ -261,10 +286,10 @@ func (v *statusView) detailView(m *model, r Row) string {
 		// EXCLUDED BY.
 		pathW := 20
 		for _, d := range sc.roots {
-			pathW = max(pathW, len([]rune(tilde(d.Path))))
+			pathW = max(pathW, len([]rune(tilde(d.Path)))+2)
 		}
 		for _, e := range sc.excluded[:min(len(sc.excluded), listN)] {
-			pathW = max(pathW, len([]rune(tilde(e.Path)))+1)
+			pathW = max(pathW, len([]rune(tilde(e.Path)))+3)
 		}
 		pathW = max(min(pathW, width-14-12-10-34), 24)
 		// Included: the include list exactly as configured. Inside the set
@@ -277,6 +302,8 @@ func (v *statusView) detailView(m *model, r Row) string {
 			}
 			if v.inSet && i == v.pathCursor {
 				label = "▌ " + label
+			} else if v.inSet {
+				label = "  " + label // line up with the selected row
 			}
 			in = append(in, []string{"", label, ops.HumanBytes(d.Bytes), humanize.Comma(d.Files)})
 		}
@@ -288,9 +315,10 @@ func (v *statusView) detailView(m *model, r Row) string {
 			for _, e := range sc.excluded {
 				skipped += e.bytes
 			}
-			add("excluded", fmt.Sprintf("%s items, at least %s", humanize.Comma(sc.exclCount), ops.HumanBytes(skipped)))
+			add("excluded", fmt.Sprintf("%s items, at least %s", humanize.Comma(sc.exclCount), ops.HumanBytes(skipped))+policiesNote(m.cfg, set))
 			var out [][]string
-			for _, e := range sc.excluded[:min(len(sc.excluded), listN)] {
+			v.exclShown = min(len(sc.excluded), listN)
+			for j, e := range sc.excluded[:v.exclShown] {
 				size, files := ops.HumanBytes(e.bytes), humanize.Comma(e.files)
 				if e.partial {
 					size, files = "≥"+size, "≥"+files
@@ -299,41 +327,107 @@ func (v *statusView) detailView(m *model, r Row) string {
 				if e.IsDir {
 					p += "/"
 				}
+				if v.inSet && v.pathCursor == len(sc.roots)+j {
+					p = "▌ " + p
+				} else if v.inSet {
+					p = "  " + p // line up with the selected row
+				}
 				out = append(out, []string{"", p, size, files, e.Reason + sDim.Render("  ← ") + originLabel(e.Origin, r.Set, set)})
 			}
 			lines = append(lines, listTable(width, pathW, []string{"", "PATH", "SIZE", "FILES", "EXCLUDED BY"}, out, sFail))
 		}
 	}
 
-	lines = append(lines, "")
-	if len(set.Exclude) > 0 {
-		add("excludes", strings.Join(set.Exclude, "  "))
-	}
-	pol := sOK.Render("on")
-	if !m.cfg.ReadPolicies(set) {
-		pol = sWarn.Render("off")
-	}
-	lines = append(lines, sDim.Render("use .backup.json: ")+pol)
-	add("keep", r.Pair.Target.Keep.String())
-	add("storage", describeStorage(m.cfg, m.cfg.Storages[r.Storage]))
-	if run := r.Run; run != nil {
-		if !run.LastSuccess.IsZero() {
-			add("last backup", fmt.Sprintf("%s | %s files, %s | stored %s new", Ago(time.Now(), run.LastSuccess),
-				humanize.Comma(run.Files), ops.HumanBytes(run.Bytes), ops.HumanBytes(run.NewBytes)))
+	now := time.Now()
+	var cards []string
+	var keys, vals []string
+	kv := func(k, val string) { keys, vals = append(keys, k), append(vals, val) }
+	card := func(title string) { // a section: title, then label / value lines
+		t := strings.ToLower(title) + " "
+		out := []string{sDim.Render(t) + sFaint.Render(strings.Repeat("─", max(width-len(t), 0)))}
+		for i := range keys {
+			out = append(out, sDim.Render(cell(keys[i], 14))+vals[i])
 		}
-		if run.LastError != "" {
-			add("last error", sFail.Render(run.LastErrorAt.Local().Format("2006-01-02 15:04")+" "+run.LastError))
+		cards = append(cards, strings.Join(out, "\n"))
+		keys, vals = nil, nil
+	}
+
+	// NEXT BACKUP: when the hourly job will start it, not only when it is due.
+	sch, _ := cfg.ParseSchedule(r.Pair.Target.Schedule)
+	run := r.Run
+	switch {
+	case sch.Manual():
+		kv("when", sDim.Render("only when you start it (b)"))
+	default:
+		var last time.Time
+		if run != nil {
+			last = run.LastSuccess
 		}
-		if run.Warnings > 0 {
-			add("warnings", sWarn.Render(fmt.Sprintf("%d (see `bak snapshots %s` / ask the assistant)", run.Warnings, r.Storage)))
+		due := sch.Next(last)
+		if at, ok := m.auto.Expected(due, now); ok {
+			kv("when", sDim.Render("in "+Until(now, at)))        // grey: the future matters less than what happened
+			if ok, why := ops.Available(m.cfg, r.Storage); !ok { // only worth saying when it is not
+				kv("needs", sWarn.Render(why))
+			}
+		} else {
+			kv("when", sWarn.Render("not on its own"))
+			kv("due", dueText(now, due)+sDim.Render("  (automatic backups off: S)"))
 		}
 	}
-	if vs := m.state.Verify[r.Storage]; vs != nil {
-		mark := sOK.Render("✓ ")
+	kv("every", sDim.Render(r.Pair.Target.Schedule))
+	card("NEXT BACKUP")
+
+	switch {
+	case run == nil || run.LastSuccess.IsZero():
+		kv("when", sDim.Render("never"))
+	default:
+		kv("when", Ago(now, run.LastSuccess))
+		kv("files", humanize.Comma(run.Files))
+		kv("size", ops.HumanBytes(run.Bytes))
+		kv("stored", ops.HumanBytes(run.NewBytes)+" new")
+	}
+	if run != nil && run.LastError != "" {
+		kv("error", sFail.Render(run.LastErrorAt.Local().Format("2006-01-02 15:04")+" "+run.LastError))
+	}
+	if run != nil && run.Warnings > 0 {
+		kv("warnings", sWarn.Render(fmt.Sprintf("%d files could not be read", run.Warnings)))
+	}
+	card("LAST BACKUP")
+
+	kv("name", r.Storage)
+	kv("keeps", r.Pair.Target.Keep.String()) // retention is per storage
+	if st := m.cfg.Storages[r.Storage]; st != nil {
+		if st.Type == "local" && st.Volume != "" {
+			where := sWarn.Render("not connected")
+			if p, err := ops.LocalPath(m.cfg, st); err == nil {
+				where = p
+			}
+			label := st.Volume
+			if v := m.cfg.Volumes[st.Volume]; v != nil {
+				label = v.Label
+			}
+			kv("disk", label)
+			kv("path", where)
+		} else {
+			kv("where", describeStorage(m.cfg, st))
+		}
+	}
+	card("STORAGE")
+
+	if vs := m.state.Verify[r.Storage]; vs == nil {
+		kv("when", sDim.Render("never"))
+	} else {
+		result := sOK.Render("✓ ok")
 		if !vs.OK {
-			mark = sFail.Render("✗ ")
+			result = sFail.Render("✗ failed")
 		}
-		add("last check", mark+vs.At.Local().Format("2006-01-02")+"  "+vs.Summary)
+		kv("when", Ago(now, vs.At))
+		kv("result", result)
+	}
+	card("LAST CHECK")
+
+	for _, c := range cards {
+		lines = append(lines, "", c)
 	}
 	return sBox.Width(m.w - 4).Render(strings.Join(lines, "\n"))
 }
@@ -388,9 +482,9 @@ func newDisks(c *cfg.Config) string {
 func originLabel(origin, setName string, set *cfg.Set) string {
 	switch origin {
 	case "global":
-		return sAccent.Render("global")
+		return sDim.Render("global")
 	case "set":
-		return sAccent.Render(setName) + sDim.Render(" set")
+		return sDim.Render(setName + " set")
 	case "":
 		return sDim.Render("-")
 	}
@@ -400,7 +494,7 @@ func originLabel(origin, setName string, set *cfg.Set) string {
 			short = rel
 		}
 	}
-	return sWarn.Render(short)
+	return sDim.Render(short)
 }
 
 // listTable renders a borderless Lip Gloss table whose first column holds
@@ -409,7 +503,18 @@ func originLabel(origin, setName string, set *cfg.Set) string {
 // tables drawn with the same pathW line up under each other.
 func listTable(width, pathW int, headers []string, rows [][]string, pathStyle lipgloss.Style) string {
 	for _, r := range rows {
+		if strings.HasPrefix(r[1], "▌ ") || strings.HasPrefix(r[1], "  ") {
+			headers = append([]string{}, headers...)
+			headers[1] = "  " + strings.TrimLeft(headers[1], " ") // over the names, not the cursor
+		}
+	}
+	for _, r := range rows {
 		r[1] = shortenMiddle(r[1], pathW)
+		if strings.HasPrefix(r[1], "▌ ") { // the highlight must run through coloured parts too
+			for i := range r {
+				r[i] = ansi.Strip(r[i])
+			}
+		}
 	}
 	return ltable.New().
 		Border(lipgloss.HiddenBorder()).
@@ -459,6 +564,9 @@ func shortenMiddle(s string, n int) string {
 	head := (n - 1) / 2
 	return string(r[:head]) + "…" + string(r[len(r)-(n-1-head):])
 }
+
+// sFaint draws quiet separator lines.
+var sFaint = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#E2E2EA", Dark: "#34343F"})
 
 // selRow is the row the arrows move; selIdle a selection you came from.
 var (
@@ -513,4 +621,89 @@ func (m *model) statusBadge(r Row) (string, string) {
 // indent prefixes every line of s.
 func indent(s, prefix string) string {
 	return prefix + strings.ReplaceAll(s, "\n", "\n"+prefix)
+}
+
+// selectedExcl is the excluded row under the cursor, or nil when the cursor
+// is on an include path.
+func (v *statusView) selectedExcl(m *model, set string, nPaths int) *leftOut {
+	sc := m.scans[set]
+	j := v.pathCursor - nPaths
+	if !v.inSet || sc == nil || j < 0 || j >= min(v.exclShown, len(sc.excluded)) {
+		return nil
+	}
+	return &sc.excluded[j]
+}
+
+// autoLine says whether backups run on their own: the hourly job.
+func autoLine(s sched.Status, now time.Time) string {
+	label := sDim.Render("automatic backups  ")
+	switch {
+	case !s.Installed:
+		return label + badge("OFF", cWarn) + sDim.Render("  nothing runs on its own; NEXT is only when a backup is due. Press ") + sKey.Render("S") + sDim.Render(" to turn on")
+	case !s.Loaded:
+		return label + badge("STOPPED", cFail) + sDim.Render("  installed but not active. Press ") + sKey.Render("S") + sDim.Render(" to start it again")
+	case s.LastCheck.IsZero():
+		return label + badge("ON", cOK) + sDim.Render("  checks every hour, first check soon")
+	case !s.Running(now):
+		return label + badge("LATE", cWarn) + sDim.Render("  last hourly check "+Ago(now, s.LastCheck)+"; the computer may have slept. Press ") + sKey.Render("S") + sDim.Render(" to restart it")
+	}
+	return label + badge("ON", cOK) + sDim.Render("  checks every hour, last check "+Ago(now, s.LastCheck))
+}
+
+type autoMsg struct {
+	text string
+	err  error
+}
+
+// installAuto installs (or reinstalls) the hourly job.
+func installAuto() tea.Cmd {
+	return func() tea.Msg {
+		bin, err := os.Executable()
+		if err != nil {
+			return autoMsg{err: err}
+		}
+		if b, err := filepath.EvalSymlinks(bin); err == nil {
+			bin = b
+		}
+		if _, err := sched.Install(bin); err != nil {
+			return autoMsg{err: err}
+		}
+		return autoMsg{text: "automatic backups are on: bak checks every hour what is due"}
+	}
+}
+
+// expectedNext is when the hourly job will actually start the pair's next
+// backup: the first check after it is due. Without the job, the due time.
+func (m *model) expectedNext(r Row) string {
+	sch, err := cfg.ParseSchedule(r.Pair.Target.Schedule)
+	if err != nil || sch.Manual() {
+		return r.Next
+	}
+	var last time.Time
+	if r.Run != nil {
+		last = r.Run.LastSuccess
+	}
+	now := time.Now()
+	at, ok := m.auto.Expected(sch.Next(last), now)
+	if !ok {
+		return r.Next
+	}
+	return "in " + Until(now, at)
+}
+
+// dueText: "now" when overdue, else "in 3h".
+func dueText(now, due time.Time) string {
+	if !now.Before(due) {
+		return "now"
+	}
+	return "in " + Until(now, due)
+}
+
+// policiesNote says, next to what is excluded, whether .backup.json files
+// take part; they are one source of the exclusions.
+func policiesNote(c *cfg.Config, set *cfg.Set) string {
+	if c.ReadPolicies(set) {
+		return sDim.Render("   using .backup.json files")
+	}
+	return sDim.Render("   ") + sWarn.Render(".backup.json files ignored")
 }

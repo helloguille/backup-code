@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -31,6 +32,8 @@ type volWizard struct {
 	result []string
 	next   []string
 	closed bool
+	inTab  bool // shown as the dashboard's Disks tab: nothing to close
+	gen    int  // scan loop generation; older loops stop
 }
 
 const (
@@ -45,8 +48,29 @@ type diskRow struct {
 	registered string // volume name if already registered
 	reason     string // why it cannot be picked
 	picked     bool
-	media      bool // register as backup media, not as a bak destination
-	hasRepo    bool // a bak repository already exists in <mount>/bak
+	media      bool      // register as backup media, not as a bak destination
+	hasRepo    bool      // a bak repository already exists in <mount>/bak
+	sets       []string  // sets backed up to a storage on it
+	last       time.Time // their last good backup there
+	offline    bool      // registered, not plugged in
+	isMedia    bool      // registered as backup media
+}
+
+// diskUses gives the sets backed up to the storages on a registered
+// volume and when the last of them succeeded.
+func diskUses(c *cfg.Config, st *cfg.State, volName string) (sets []string, last time.Time) {
+	for _, p := range c.Pairs() {
+		if s := c.Storages[p.Storage]; s == nil || s.Volume != volName {
+			continue
+		}
+		sets = append(sets, p.Set)
+		if st != nil {
+			if r := st.Runs[p.Key()]; r != nil && r.LastSuccess.After(last) {
+				last = r.LastSuccess
+			}
+		}
+	}
+	return sets, last
 }
 
 // volForm registers one disk. The name is used for both the volume and the
@@ -58,7 +82,10 @@ type volForm struct {
 	path  textinput.Model
 }
 
-type wizScanMsg []diskRow
+type wizScanMsg struct {
+	gen  int
+	rows []diskRow
+}
 
 const (
 	fName = iota
@@ -67,21 +94,26 @@ const (
 
 func newVolWizard() *volWizard { return &volWizard{} }
 
-func (w *volWizard) init() tea.Cmd { return w.scan(true) }
+func (w *volWizard) init() tea.Cmd { w.gen++; return w.scan(true) }
 
 func (w *volWizard) scan(now bool) tea.Cmd {
+	gen := w.gen
 	run := func() tea.Msg {
 		volume.Forget()
 		c, _ := cfg.Load()
+		st, _ := cfg.LoadState()
 		var rows []diskRow
+		seen := map[string]bool{}
 		for _, in := range volume.Mounted() {
 			r := diskRow{in: in}
 			if c != nil {
 				for n, v := range c.Volumes {
 					if strings.EqualFold(v.UUID, in.UUID) {
+						seen[n] = true
+						r.sets, r.last = diskUses(c, st, n)
 						r.registered = n
 						if v.BackupMedia {
-							r.registered += " (backup media)"
+							r.isMedia = true
 						}
 					}
 				}
@@ -90,7 +122,7 @@ func (w *volWizard) scan(now bool) tea.Cmd {
 			case !in.External:
 				continue // the internal disk is never offered
 			case r.registered != "":
-				r.reason = "registered as " + r.registered
+				r.reason = "registered"
 			case in.TimeMachine:
 				r.reason = "Time Machine disk"
 			case !in.Writable:
@@ -100,7 +132,23 @@ func (w *volWizard) scan(now bool) tea.Cmd {
 			r.hasRepo = err == nil
 			rows = append(rows, r)
 		}
-		return wizScanMsg(rows)
+		if c != nil { // registered disks that are not plugged in
+			var names []string
+			for n := range c.Volumes {
+				if !seen[n] {
+					names = append(names, n)
+				}
+			}
+			sort.Strings(names)
+			for _, n := range names {
+				v := c.Volumes[n]
+				row := diskRow{in: volume.Info{Name: v.Label, UUID: v.UUID}, registered: n,
+					reason: "not connected", offline: true, isMedia: v.BackupMedia}
+				row.sets, row.last = diskUses(c, st, n)
+				rows = append(rows, row)
+			}
+		}
+		return wizScanMsg{gen, rows}
 	}
 	if now {
 		return run
@@ -111,14 +159,14 @@ func (w *volWizard) scan(now bool) tea.Cmd {
 func (w *volWizard) update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case wizScanMsg:
-		if w.step != stepPick {
+		if msg.gen != w.gen || w.step != stepPick {
 			return nil
 		}
 		picked := map[string]bool{}
 		for _, d := range w.disks {
 			picked[d.in.UUID] = d.picked
 		}
-		w.disks = msg
+		w.disks = msg.rows
 		media := map[string]bool{}
 		for _, d := range w.disks {
 			media[d.in.UUID] = d.media
@@ -173,7 +221,7 @@ func (w *volWizard) keyPick(k tea.KeyMsg) tea.Cmd {
 			}
 		}
 	case "esc", "q":
-		w.closed = true
+		w.closed = !w.inTab
 	case "enter":
 		w.forms = nil
 		for _, d := range w.disks {
@@ -388,6 +436,8 @@ func (w *volWizard) view(width int) string {
 		b.WriteString(sBold.Render("Disks") + sDim.Render(": plug one in and it appears here") + "\n\n")
 		if len(w.disks) == 0 {
 			b.WriteString(sDim.Render("  No external disks are mounted.") + "\n")
+		} else {
+			b.WriteString("      " + sHeader.Render(cell("DISK", 20)+" "+cell("FREE", 12)+cell("SIZE", 12)+cell("REGISTERED AS", 20)+cell("SETS", 32)+cell("LAST BACKUP", 14)+"STATUS") + "\n")
 		}
 		for i, d := range w.disks {
 			box := sDim.Render("[ ]")
@@ -398,21 +448,52 @@ func (w *volWizard) view(width int) string {
 			case d.picked:
 				box, status = sAccent.Render("[✓]"), sAccent.Render("store bak backups here")
 			}
+			name := ""
+			if d.registered != "" {
+				name = d.registered
+			}
 			if d.reason != "" {
 				box = sDim.Render(" · ")
-				status = sDim.Render(d.reason)
+				switch {
+				case d.offline:
+					status = sWarn.Render("not connected")
+				case d.isMedia:
+					status = sDim.Render("backup media")
+				case d.reason == "registered":
+					status = sOK.Render("connected")
+				default:
+					status = sDim.Render(d.reason)
+				}
 			}
 			if d.hasRepo && d.registered == "" {
 				status += sWarn.Render("  | has a bak repository")
 			}
-			line := fmt.Sprintf("%s %s %s %s  %s", box, cell(sBold.Render(d.in.Name), 22), cell(sDim.Render(d.in.FS), 6),
-				cell(fmt.Sprintf("%s free of %s", ops.HumanBytes(d.in.Free), ops.HumanBytes(d.in.Size)), 26), status)
+			free, size := ops.HumanBytes(d.in.Free), ops.HumanBytes(d.in.Size)
+			if d.offline {
+				free, size = "", ""
+			}
+			sets, last := strings.Join(d.sets, ", "), ""
+			switch {
+			case d.isMedia:
+				sets = sDim.Render("-")
+			case d.registered != "" && len(d.sets) == 0:
+				sets = sDim.Render("none yet")
+			}
+			if !d.last.IsZero() {
+				last = Ago(time.Now(), d.last)
+			}
+			line := fmt.Sprintf("%s %s %s%s%s%s%s%s", box, cell(sBold.Render(d.in.Name), 20),
+				cell(free, 12), cell(size, 12), cell(name, 20), cell(sets, 32), cell(last, 14), status)
 			if i == w.cursor {
 				line = sSelected.Render(cell(line, width-4))
 			}
 			b.WriteString("  " + line + "\n")
 		}
-		b.WriteString("\n " + help("↑↓", "move", "space", "back up to it", "m", "it holds backups", "enter", "register", "esc", "close"))
+		if w.inTab {
+			b.WriteString("\n " + help("↑↓", "move", "space", "back up to it", "m", "it holds backups", "enter", "register"))
+		} else {
+			b.WriteString("\n " + help("↑↓", "move", "space", "back up to it", "m", "it holds backups", "enter", "register", "esc", "close"))
+		}
 	case stepForm:
 		f := w.forms[w.form]
 		b.WriteString(sBold.Render(fmt.Sprintf("Register %s", f.disk.in.Name)) +
@@ -455,7 +536,11 @@ func (w *volWizard) view(width int) string {
 				b.WriteString("  " + sAccent.Render(n) + "\n")
 			}
 		}
-		b.WriteString("\n " + help("any key", "close"))
+		if w.inTab {
+			b.WriteString("\n " + help("any key", "continue"))
+		} else {
+			b.WriteString("\n " + help("any key", "close"))
+		}
 	}
 	if w.err != "" {
 		b.WriteString("\n\n " + sFail.Render(w.err))

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/helloguille/bak/internal/sched"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -291,7 +292,7 @@ func Backup(ctx context.Context, c *cfg.Config, setName, stName string, prog *ar
 	if err := WriteManifest(ctx, c, stName, repo); err != nil {
 		logf.log("warning: manifest not written: %v", err)
 	} else if c.WriteManifest(stName) {
-		logf.log("manifest updated: %s", ManifestText)
+		logf.log("manifest updated: %s", ManifestJSON)
 	}
 	return res, nil
 }
@@ -432,6 +433,7 @@ func RunDue(ctx context.Context, c *cfg.Config, logf Logf) error {
 		return err
 	}
 	var errs []error
+	sched.Beat() // the dashboard and the assistant tell from this that the hourly job runs
 	due := Due(c, st, time.Now())
 	if len(due) == 0 {
 		logf.log("nothing due")

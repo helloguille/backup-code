@@ -593,14 +593,16 @@ func (r *restoreMenu) view(b *snapBrowser, w int) string {
 		}
 		return fmt.Sprintf("  %d. ", i+1) + text + sDim.Render(note)
 	}
-	body += "Where to?"
 	for i, o := range r.options() {
+		if i > 0 {
+			body += "\n"
+		}
 		if o == "newdir" {
-			body += "\n" + row(i, "Into a new folder: "+tilde(r.newDir), "  (nothing is overwritten)")
+			body += row(i, "New folder: "+tilde(r.newDir), "")
 			continue
 		}
-		body += "\n" + row(i, "Back where it belongs: "+what, "")
-		body += "\n" + r.planText()
+		note, warn := r.planText()
+		body += row(i, "Original: "+what, "  ("+note+")") + warn
 	}
 	return sApprove.Width(w).Render(body)
 }
@@ -629,39 +631,42 @@ func (r *restoreMenu) options() []string {
 	return []string{"original", "newdir"}
 }
 
-// planText says what restoring in place does to the files there now.
-func (r *restoreMenu) planText() string {
-	ind := "        "
+// planText sums up restoring in place in a few words, plus warning lines
+// naming the files that would be replaced (each one is kept, renamed).
+func (r *restoreMenu) planText() (string, string) {
 	p := r.plan
 	switch {
 	case p == nil:
-		return ind + sDim.Render("checking what is there now…")
+		return "checking…", ""
 	case p.err != nil:
-		return ind + sFail.Render("cannot check: "+p.err.Error())
+		return "cannot check: " + p.err.Error(), ""
 	case len(p.replace) == 0 && p.newFiles == 0:
-		return ind + sDim.Render("already the same as in the snapshot: nothing to restore")
+		return "same, nothing to restore", ""
 	}
 	var parts []string
 	if p.newFiles > 0 {
-		parts = append(parts, plural(p.newFiles, "file missing", "files missing")+", written back")
+		parts = append(parts, plural(p.newFiles, "file missing", "files missing"))
 	}
 	if p.same > 0 {
-		parts = append(parts, plural(p.same, "file already the same", "files already the same"))
+		parts = append(parts, plural(p.same, "file the same", "files the same"))
 	}
-	out := ind + sDim.Render(strings.Join(parts, " | "))
-	if n := len(p.replace); n > 0 {
-		out += "\n" + ind + sWarn.Render(fmt.Sprintf("⚠ %s from the snapshot and would be replaced. ", plural(n, "file differs", "files differ"))) +
-			"Each current version is kept, renamed to <name>.before-restore-…"
-		for _, f := range p.replace[:min(n, 3)] {
-			out += "\n" + ind + "  " + sWarn.Render(tilde(f))
-		}
-		if n > 3 {
-			out += "\n" + ind + sDim.Render(fmt.Sprintf("  + %d more", n-3))
-		}
-	} else {
-		out += "\n" + ind + sOK.Render("nothing there is overwritten")
+	n := len(p.replace)
+	if n == 0 {
+		return strings.Join(append(parts, "nothing overwritten"), ", "), ""
 	}
-	return out
+	if r.entry.node.Type != bak.NodeDir { // one file: say it in the note
+		return "differs: replaced, the current one kept as " + r.entry.node.Name + ".before-restore-…", ""
+	}
+	parts = append(parts, plural(n, "file differs", "files differ"))
+	ind := "\n       "
+	warn := ind + sWarn.Render("⚠ replaced, the current version kept as <name>.before-restore-…:")
+	for _, f := range p.replace[:min(n, 3)] {
+		warn += ind + "  " + sWarn.Render(tilde(f))
+	}
+	if n > 3 {
+		warn += ind + sDim.Render(fmt.Sprintf("  + %d more", n-3))
+	}
+	return strings.Join(parts, ", "), warn
 }
 
 func plural(n int, one, many string) string {

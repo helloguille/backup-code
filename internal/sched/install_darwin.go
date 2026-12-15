@@ -1,4 +1,4 @@
-package main
+package sched
 
 import (
 	"fmt"
@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 )
-
-const agentLabel = "com.helloguille.bak"
 
 var plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -27,15 +25,10 @@ var plist = `<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 `
 
-func launchAgent() string {
+func Install(bin string) (string, error) {
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, "Library", "LaunchAgents", agentLabel+".plist")
-}
-
-func installSchedule(bin string) (string, error) {
-	home, _ := os.UserHomeDir()
-	p := launchAgent()
-	body := strings.NewReplacer("{{label}}", agentLabel, "{{bin}}", bin,
+	p := Plist()
+	body := strings.NewReplacer("{{label}}", Label, "{{bin}}", bin,
 		"{{log}}", filepath.Join(home, "Library", "Logs", "bak.log")).Replace(plist)
 	_ = exec.Command("launchctl", "unload", p).Run()
 	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
@@ -47,8 +40,8 @@ func installSchedule(bin string) (string, error) {
 	return fmt.Sprintf("installed %s\nchecks hourly; log: ~/Library/Logs/bak.log", p), nil
 }
 
-func uninstallSchedule() error {
-	p := launchAgent()
+func Uninstall() error {
+	p := Plist()
 	_ = exec.Command("launchctl", "unload", "-w", p).Run()
 	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 		return err

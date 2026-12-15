@@ -6,7 +6,7 @@
 //	snapshots/<id>      snapshots (encrypted)
 //	index/<id>          which blob lives where in which pack (encrypted)
 //	data/<id[:2]>/<id>  pack files: many encrypted blobs plus an encrypted header
-//	MANIFEST.txt        readable list of snapshots (optional, not encrypted)
+//	manifest.json       readable list of snapshots (optional, not encrypted)
 //	manifest.json       the same for programs
 //
 // Files are never modified after they are written; names are hashes of
@@ -29,8 +29,8 @@ const (
 	SnapshotFile
 	IndexFile
 	PackFile
-	// ManifestFile is a readable, unencrypted file at the root (MANIFEST.txt,
-	// manifest.json): it is the one exception to "never modified".
+	// ManifestFile is a readable, unencrypted file at the root (manifest.json):
+	// it is the one exception to "never modified".
 	ManifestFile
 )
 

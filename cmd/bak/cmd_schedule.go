@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 
 	"github.com/spf13/cobra"
+
+	"github.com/helloguille/bak/internal/sched"
 )
 
 func init() {
@@ -27,7 +29,7 @@ the next check.`,
 				return err
 			}
 			bin, _ = filepath.EvalSymlinks(bin)
-			msg, err := installSchedule(bin)
+			msg, err := sched.Install(bin)
 			if err != nil {
 				return err
 			}
@@ -39,7 +41,7 @@ the next check.`,
 		Use:   "uninstall",
 		Short: "Stop and remove the hourly job",
 		RunE: func(*cobra.Command, []string) error {
-			if err := uninstallSchedule(); err != nil {
+			if err := sched.Uninstall(); err != nil {
 				return err
 			}
 			fmt.Println("removed")

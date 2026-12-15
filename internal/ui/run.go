@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"github.com/helloguille/bak/internal/sched"
 	"sort"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/helloguille/bak/internal/archiver"
 	"github.com/helloguille/bak/internal/assistant"
 	"github.com/helloguille/bak/internal/cfg"
@@ -40,10 +42,11 @@ func send(msg tea.Msg) {
 const (
 	tabStatus = iota
 	tabSnapshots
+	tabDisks
 	tabAssistant
 )
 
-var tabNames = []string{"Status", "Snapshots", "Assistant"}
+var tabNames = []string{"Overview", "Snapshots", "Disks", "Assistant"}
 
 type model struct {
 	ctx    context.Context
@@ -66,7 +69,10 @@ type model struct {
 
 	scans     map[string]*setScan // what each set would back up now
 	scanGen   int
-	scanForce bool // rescan even unchanged sets (policies or files changed)
+	scanForce bool         // rescan even unchanged sets (policies or files changed)
+	auto      sched.Status // the hourly job, read every 30 seconds
+	autoAt    time.Time
+	frame     int // ticks, for the footer's pulse
 }
 
 type runningJob struct {
@@ -111,6 +117,8 @@ func (m *model) Init() tea.Cmd {
 	return tea.Batch(m.spin.Tick, tick(), m.chat.input.Focus())
 }
 
+type autoStatusMsg sched.Status
+
 func tick() tea.Cmd {
 	return tea.Tick(500*time.Millisecond, func(t time.Time) tea.Msg { return tickMsg(t) })
 }
@@ -123,6 +131,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.chat.resize(m.w, m.bodyHeight())
 		m.snaps.resize(m.w, m.bodyHeight())
 	case tickMsg:
+		m.frame++
 		if m.job == nil && len(m.queue) > 0 {
 			cmds = append(cmds, m.startNext())
 		}
@@ -131,11 +140,26 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cur := p.Current()
 			m.job.line = fmt.Sprintf("%d files | %s read | %s", p.Files.Load(), ops.HumanBytes(p.BytesRead.Load()), cur)
 		}
+		if time.Since(m.autoAt) > 30*time.Second {
+			m.autoAt = time.Now()
+			cmds = append(cmds, func() tea.Msg { return autoStatusMsg(sched.Get()) })
+		}
 		if m.cfg != nil {
 			cmds = append(cmds, m.scanSets(m.scanForce))
 			m.scanForce = false
 		}
 		return m, tea.Batch(append(cmds, tick())...)
+	case autoStatusMsg:
+		m.auto = sched.Status(msg)
+		return m, nil
+	case autoMsg:
+		if msg.err != nil {
+			m.flash = sFail.Render("✗ could not turn on automatic backups: " + msg.err.Error())
+		} else {
+			m.flash = sOK.Render("✓ " + msg.text)
+		}
+		m.autoAt = time.Time{} // read it again now
+		return m, nil
 	case reportMsg:
 		m.status.gotReport(msg)
 		return m, nil
@@ -169,6 +193,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case editedMsg:
 		m.scanForce = true
+		if msg.config {
+			m.reload()
+		}
 		if msg.err != nil {
 			m.flash = sFail.Render(".backup.json: " + msg.err.Error())
 		}
@@ -210,24 +237,21 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case wizScanMsg:
-		if m.wiz != nil {
+		if m.wiz != nil && m.tab == tabDisks { // the scan loop stops off the tab
 			return m, m.wiz.update(msg)
 		}
 		return m, nil
 	case tea.KeyMsg:
 		m.flash = "" // footer notices last until the next key
-		if m.wiz != nil {
-			if msg.String() == "ctrl+c" {
-				return m, tea.Quit
-			}
-			c := m.wiz.update(msg)
-			if m.wiz.closed {
-				m.wiz = nil
-				m.reload()
-			}
+		if c, handled := m.globalKey(msg); handled {
 			return m, c
 		}
-		if c, handled := m.globalKey(msg); handled {
+		if m.tab == tabDisks && m.wiz != nil {
+			c := m.wiz.update(msg)
+			if m.wiz.closed { // registered: start over with a fresh list
+				m.reload()
+				return m, m.openDisks()
+			}
 			return m, c
 		}
 	}
@@ -244,7 +268,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case replyMsg:
 		c := m.chat.update(m, msg)
 		if m.tab != tabAssistant {
-			m.flash = sOK.Render("● the assistant answered, press 3")
+			m.flash = sOK.Render("● the assistant answered, press 4")
 		}
 		return m, c
 	}
@@ -262,7 +286,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) globalKey(k tea.KeyMsg) (tea.Cmd, bool) {
-	typing := m.tab == tabAssistant && m.chat.typing()
+	typing := m.tab == tabAssistant && m.chat.typing() ||
+		m.tab == tabDisks && m.wiz != nil && m.wiz.step == stepForm
 	switch k.String() {
 	case "ctrl+c":
 		if m.job != nil {
@@ -278,12 +303,7 @@ func (m *model) globalKey(k tea.KeyMsg) (tea.Cmd, bool) {
 		return nil, false
 	}
 	switch k.String() {
-	case "q":
-		if m.job != nil {
-			m.job.cancel()
-		}
-		return tea.Quit, true
-	case "1", "2", "3":
+	case "1", "2", "3", "4":
 		return m.switchTab(int(k.String()[0] - '1')), true
 	case "x":
 		if m.job != nil {
@@ -300,10 +320,25 @@ func (m *model) switchTab(t int) tea.Cmd {
 	switch t {
 	case tabSnapshots:
 		return m.snaps.activate(m)
+	case tabDisks:
+		return m.openDisks()
 	case tabAssistant:
 		return m.chat.input.Focus()
 	}
 	return nil
+}
+
+// openDisks shows the disk list, scanning again every two seconds while
+// the tab is open; a form in progress is kept.
+func (m *model) openDisks() tea.Cmd {
+	if m.wiz == nil || m.wiz.closed || m.wiz.step == stepDone {
+		m.wiz = newVolWizard()
+		m.wiz.inTab = true
+	}
+	if m.wiz.step != stepPick {
+		return nil
+	}
+	return m.wiz.init()
 }
 
 func (m *model) enqueue(j assistant.Job) {
@@ -396,12 +431,7 @@ func (m *model) View() string {
 	rule := sDim.Render(strings.Repeat("─", m.w))
 
 	var body string
-	switch {
-	case m.wiz != nil:
-		body = "\n " + strings.ReplaceAll(m.wiz.view(m.w-2), "\n", "\n ")
-	default:
-		body = m.tabView()
-	}
+	body = m.tabView()
 	body = lipgloss.NewStyle().Height(m.bodyHeight()).MaxHeight(m.bodyHeight()).Render(body)
 	return lipgloss.JoinVertical(lipgloss.Left, header, rule, body, rule, m.footer())
 }
@@ -413,18 +443,49 @@ func (m *model) tabView() string {
 		body = m.status.view(m)
 	case tabSnapshots:
 		body = m.snaps.view(m)
+	case tabDisks:
+		if m.wiz != nil {
+			body = "\n " + strings.ReplaceAll(m.wiz.view(m.w-2), "\n", "\n ")
+		}
 	case tabAssistant:
 		body = m.chat.view(m)
 	}
 	return body
 }
 
+// footer is the bottom line: notices or progress on the left, and on the
+// right whether automatic backups run, with a slow pulse while they do.
 func (m *model) footer() string {
+	right := m.autoBadge()
+	left := strings.TrimRight(m.footerLeft(), " ")
+	room := m.w - lipgloss.Width(right) - 2
+	if lipgloss.Width(left) > room {
+		left = ansi.Truncate(left, room, "…")
+	}
+	return left + strings.Repeat(" ", max(room-lipgloss.Width(left), 0)) + right + " "
+}
+
+// autoBadge: a pulsing dot while the hourly job runs.
+func (m *model) autoBadge() string {
+	now := time.Now()
+	switch {
+	case m.autoAt.IsZero():
+		return ""
+	case m.auto.Installed && m.auto.Loaded && (m.auto.LastCheck.IsZero() || m.auto.Running(now)):
+		pulse := []string{"∙", "•", "●", "•"}[m.frame%4]
+		return sOK.Render(pulse) + sDim.Render(" automatic backups on")
+	case m.auto.Installed:
+		return sWarn.Render("● automatic backups not running") + sDim.Render(" (S in Overview)")
+	}
+	return sWarn.Render("○ automatic backups off") + sDim.Render(" (S in Overview)")
+}
+
+func (m *model) footerLeft() string {
 	if m.chat.approval != nil && m.tab != tabAssistant {
-		return " " + sWarn.Render("● the assistant is waiting for your approval, press 3")
+		return " " + sWarn.Render("● the assistant is waiting for your approval, press 4")
 	}
 	if m.chat.question != nil && m.tab != tabAssistant {
-		return " " + sWarn.Render("● the assistant has a question for you, press 3")
+		return " " + sWarn.Render("● the assistant has a question for you, press 4")
 	}
 	if m.job != nil {
 		el := time.Since(m.job.start).Round(time.Second)
@@ -438,7 +499,7 @@ func (m *model) footer() string {
 		return cell(" "+m.flash, m.w)
 	}
 	if m.chat.busy && m.tab != tabAssistant {
-		return " " + m.spin.View() + sDim.Render(" assistant: "+m.chat.activity+"  (3 to watch)") + "   " + help("tab", "switch", "q", "quit")
+		return " " + m.spin.View() + sDim.Render(" assistant: "+m.chat.activity+"  (4 to watch)") + "   " + help("tab", "switch", "ctrl+c", "quit")
 	}
-	return " " + help("tab", "switch", "q", "quit")
+	return " " + help("tab", "switch", "ctrl+c", "quit")
 }

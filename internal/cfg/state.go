@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zalando/go-keyring"
@@ -164,11 +165,30 @@ func Password(storage string) (string, error) {
 
 // HasPassword reports whether a password is stored without failing.
 func HasPassword(storage string) bool {
+	hasMu.Lock()
+	defer hasMu.Unlock()
+	if h, ok := hasCache[storage]; ok && time.Since(h.at) < 30*time.Second {
+		return h.ok // the keychain takes ~30 ms a lookup; the dashboard asks on every key
+	}
 	_, err := Password(storage)
+	hasCache[storage] = hasEntry{err == nil, time.Now()}
 	return err == nil
 }
 
+type hasEntry struct {
+	ok bool
+	at time.Time
+}
+
+var (
+	hasMu    sync.Mutex
+	hasCache = map[string]hasEntry{}
+)
+
 // StorePassword saves a storage's password in the Keychain.
 func StorePassword(storage, password string) error {
+	hasMu.Lock()
+	delete(hasCache, storage)
+	hasMu.Unlock()
 	return keyring.Set(keyringService, storage, password)
 }

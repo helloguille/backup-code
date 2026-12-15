@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/helloguille/bak/internal/sched"
 	"os"
 	"path/filepath"
 	"sort"
@@ -32,7 +33,7 @@ var tools = []tool{
 			"config":  map[string]any{"type": "object", "description": "The complete new config"},
 			"summary": map[string]any{"type": "string", "description": "One line saying what changes and why"},
 		}, []string{"config", "summary"}},
-	{"get_status", "Every set → storage pair: schedule, last success, next run, size, errors; plus the last check of each storage.", nil, nil},
+	{"get_status", "Every set → storage pair: schedule, last success, next run, size, errors; plus the last check of each storage, and whether the hourly job that runs scheduled backups is running.", nil, nil},
 	{"list_snapshots", "List snapshots stored on a storage (newest first, at most 50).",
 		map[string]any{"storage": str("Storage name"), "set": str("Only this set (optional)")}, []string{"storage"}},
 	{"diff_snapshots", "What changed between two snapshots of a set: added, removed and modified paths.",
@@ -285,7 +286,7 @@ func (a *Assistant) startJob(c *cfg.Config, j Job) (string, bool) {
 	if err := a.hooks.StartJob(j); err != nil {
 		return err.Error(), true
 	}
-	return "Queued. Jobs run one at a time. Tell the user: live progress is the bar at the bottom of the screen (on every tab); press 1 for the Status tab, where each set shows its last good backup once it finishes.", false
+	return "Queued. Jobs run one at a time. Tell the user: live progress is the bar at the bottom of the screen (on every tab); press 1 for the Overview tab, where each set shows its last good backup once it finishes.", false
 }
 
 func unified(a, b, name string) string {
@@ -302,7 +303,8 @@ func unified(a, b, name string) string {
 type statusRow struct {
 	Set, Storage, Schedule, Keep string
 	LastSuccess, LastError       string `json:",omitempty"`
-	NextRun                      string
+	NextRun                      string // when the schedule makes it due
+	ExpectedStart                string `json:",omitempty"` // when the hourly job will actually start it
 	Files                        int64  `json:",omitempty"`
 	Size                         string `json:",omitempty"`
 	Uploaded                     string `json:",omitempty"`
@@ -322,7 +324,8 @@ func status(c *cfg.Config) (any, error) {
 	if st != nil {
 		checks = st.Verify
 	}
-	return map[string]any{"now": time.Now().Format("2006-01-02 15:04 MST"), "pairs": rows, "checks": checks}, nil
+	return map[string]any{"now": time.Now().Format("2006-01-02 15:04 MST"), "pairs": rows, "checks": checks,
+		"automatic_backups": automaticNote(sched.Get(), time.Now())}, nil
 }
 
 func statusRows(c *cfg.Config) ([]statusRow, error) {
@@ -332,6 +335,7 @@ func statusRows(c *cfg.Config) ([]statusRow, error) {
 	}
 	type row = statusRow
 	now := time.Now()
+	auto := sched.Get()
 	var rows []row
 	for _, p := range c.Pairs() {
 		r := row{Set: p.Set, Storage: p.Storage, Schedule: p.Target.Schedule, Keep: p.Target.Keep.String(), Initialised: cfg.HasPassword(p.Storage)}
@@ -350,13 +354,27 @@ func statusRows(c *cfg.Config) ([]statusRow, error) {
 				r.LastError = run.LastErrorAt.Local().Format("2006-01-02 15:04") + ": " + run.LastError
 			}
 		}
-		switch next := sch.Next(last); {
+		next := sch.Next(last)
+		switch {
 		case sch.Manual():
 			r.NextRun = "manual only"
 		case !now.Before(next):
 			r.NextRun = "due now"
 		default:
 			r.NextRun = next.Local().Format("2006-01-02 15:04")
+		}
+		if !sch.Manual() {
+			if at, ok := auto.Expected(next, now); ok {
+				r.ExpectedStart = at.Local().Format("Mon 2006-01-02 15:04") + " (first hourly check after it is due"
+				if r.Unavailable != "" {
+					r.ExpectedStart += "; only if the storage is reachable then"
+				} else if c.Storages[p.Storage] != nil && c.Storages[p.Storage].Volume != "" {
+					r.ExpectedStart += "; only if the disk is connected then, otherwise at the first check after it is"
+				}
+				r.ExpectedStart += "; if the computer is asleep, at the first check after it wakes)"
+			} else {
+				r.ExpectedStart = "never on its own: automatic backups are not running"
+			}
 		}
 		rows = append(rows, r)
 	}

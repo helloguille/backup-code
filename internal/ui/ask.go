@@ -2,7 +2,9 @@ package ui
 
 import (
 	"fmt"
+	"github.com/helloguille/bak/internal/volume"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -204,7 +206,7 @@ func (v *chatView) suggestions(text string) []assistant.Option {
 			skipping = strings.Contains(low, "skip") || strings.Contains(low, "reinstall") ||
 				strings.Contains(low, "rebuil") || strings.Contains(low, "don't need") || strings.Contains(low, "not worth")
 		}
-		if skipping {
+		if skipping || !item { // only bullet lists propose; a sentence naming a path states a fact
 			continue
 		}
 		for _, m := range codeSpanRe.FindAllStringSubmatch(line, -1) {
@@ -215,7 +217,7 @@ func (v *chatView) suggestions(text string) []assistant.Option {
 			if _, err := os.Stat(cfg.ExpandHome(p)); err != nil {
 				continue
 			}
-			if ops.Classify(v.cfg, p) != ops.Unknown {
+			if ops.Classify(v.cfg, p) != ops.Unknown || isBackupPlace(v.cfg, cfg.ExpandHome(p)) {
 				continue
 			}
 			v.offered[p] = true
@@ -292,4 +294,36 @@ func localAnswer(a *askState, r askReply) string {
 	}
 	b.WriteString("Propose the config change.")
 	return b.String()
+}
+
+// isBackupPlace: p is where backups go, never a source: a storage folder,
+// a registered disk (storage or backup media), or a folder holding one.
+func isBackupPlace(c *cfg.Config, p string) bool {
+	if c == nil {
+		return false
+	}
+	inside := func(a, b string) bool { // a is b or inside it
+		rel, err := filepath.Rel(b, a)
+		return err == nil && (rel == "." || filepath.IsLocal(rel))
+	}
+	var places []string
+	for _, st := range c.Storages {
+		if st.Type != "local" {
+			continue
+		}
+		if lp, err := ops.LocalPath(c, st); err == nil {
+			places = append(places, lp)
+		}
+	}
+	for _, v := range c.Volumes {
+		if in, ok := volume.Find(v.UUID); ok && in.Mount != "" {
+			places = append(places, in.Mount)
+		}
+	}
+	for _, pl := range places {
+		if inside(p, pl) || inside(pl, p) {
+			return true
+		}
+	}
+	return false
 }
