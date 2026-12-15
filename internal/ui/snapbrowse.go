@@ -20,6 +20,7 @@ import (
 	"github.com/helloguille/bak/internal/ops"
 	"github.com/helloguille/bak/internal/repository"
 	"github.com/helloguille/bak/internal/restorer"
+	"github.com/helloguille/bak/internal/sys"
 )
 
 // The snapshot browser: walk the folders of one snapshot like a file
@@ -179,14 +180,14 @@ type restoreDoneMsg struct {
 func openBrowser(m *model, storage string, sn *bak.Snapshot, list bak.Snapshots) (*snapBrowser, tea.Cmd) {
 	b := &snapBrowser{storage: storage, sn: sn, loading: true}
 	for _, o := range list.OfSet(sn.Set) {
-		if o.Time.Before(sn.Time) {
+		if o.Time.Before(sn.Time) && o.Open == sn.Open { // compared within one repository
 			b.prev = o
 			break
 		}
 	}
 	c, ctx := m.cfg, m.ctx
 	return b, func() tea.Msg {
-		repo, err := ops.Open(ctx, c, storage)
+		repo, err := ops.OpenSnapshot(ctx, c, storage, sn)
 		if err != nil {
 			return browseDirMsg{b: b, err: err}
 		}
@@ -350,6 +351,9 @@ func (b *snapBrowser) update(m *model, k string) (tea.Cmd, bool) {
 			return nil, true
 		}
 		return nil, false
+	}
+	if k == "o" && b.sn.Open {
+		return b.openLatest(m), false
 	}
 	d := b.dir()
 	vis := b.visible()
@@ -550,6 +554,9 @@ func (b *snapBrowser) view(m *model, w int) string {
 	if b.prev != nil { // what the change marks compare with
 		info += " | vs " + b.prev.Time.Local().Format("01-02 15:04")
 	}
+	if b.sn.Open {
+		info += " | unencrypted"
+	}
 	info += " | " + b.sn.ID().Str()
 	head := sKey.Render(b.sn.Set) + "  " + b.sn.Time.Local().Format("2006-01-02 15:04") + sDim.Render("  "+info)
 	lines = append(lines, head)
@@ -659,10 +666,35 @@ func (b *snapBrowser) help() string {
 	if b.onlyChg {
 		chg = "show all"
 	}
-	if b.atHead {
-		return help("↑↓", "select", "R", "restore the whole snapshot", "esc", "to the list")
+	var open []string
+	if b.sn.Open {
+		open = []string{"o", "readable copy (latest)"}
 	}
-	return help("↑↓", "select", "enter/→", "open folder", "←", "up", "esc", "to the list", "c", chg, "R", "restore")
+	if b.atHead {
+		return help(append([]string{"↑↓", "select", "R", "restore the whole snapshot", "esc", "to the list"}, open...)...)
+	}
+	return help(append([]string{"↑↓", "select", "enter/→", "open folder", "←", "up", "esc", "to the list", "c", chg, "R", "restore"}, open...)...)
+}
+
+// openLatest shows the set's readable copy (its latest snapshot as plain
+// files) in the file manager.
+func (b *snapBrowser) openLatest(m *model) tea.Cmd {
+	dir, err := ops.LatestDir(m.cfg, b.storage, b.sn.Set)
+	switch {
+	case err != nil:
+		m.flash = sFail.Render("✗ " + err.Error())
+	case dir == "":
+		m.flash = "this storage keeps no readable copy (only disks and folders do)"
+	default:
+		if _, err := os.Stat(dir); err != nil {
+			m.flash = "no readable copy yet: it is made by the next backup"
+		} else if err := sys.OpenFolder(dir); err != nil {
+			m.flash = sFail.Render("✗ " + err.Error())
+		} else {
+			m.flash = "opened " + tilde(dir)
+		}
+	}
+	return nil
 }
 
 func (r *restoreMenu) view(b *snapBrowser, w int) string {

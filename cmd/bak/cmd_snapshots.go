@@ -23,12 +23,7 @@ func init() {
 			if err != nil {
 				return err
 			}
-			repo, err := ops.Open(cmd.Context(), c, args[0])
-			if err != nil {
-				return err
-			}
-			defer repo.Close()
-			snaps, err := repo.Snapshots(cmd.Context())
+			snaps, err := ops.Snapshots(cmd.Context(), c, args[0])
 			if err != nil {
 				return err
 			}
@@ -42,7 +37,11 @@ func init() {
 				if s := sn.Summary; s != nil {
 					files, size, added = fmt.Sprint(s.TotalFiles), ops.HumanBytes(s.TotalBytes), ops.HumanBytes(s.BytesAdded)
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", sn.ID().Str(), sn.Time.Local().Format("2006-01-02 15:04"), sn.Set, files, size, added)
+				name := sn.Set
+				if sn.Open {
+					name += " (unencrypted)"
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", sn.ID().Str(), sn.Time.Local().Format("2006-01-02 15:04"), name, files, size, added)
 			}
 			return w.Flush()
 		},
@@ -59,19 +58,11 @@ func init() {
 			if err != nil {
 				return err
 			}
-			repo, err := ops.Open(cmd.Context(), c, args[0])
+			repo, sn, _, err := ops.OpenRef(cmd.Context(), c, args[0], lset, args[1])
 			if err != nil {
 				return err
 			}
 			defer repo.Close()
-			snaps, err := repo.Snapshots(cmd.Context())
-			if err != nil {
-				return err
-			}
-			sn, err := ops.FindSnapshot(snaps, lset, args[1])
-			if err != nil {
-				return err
-			}
 			tree := sn.Tree
 			dir := "/"
 			if len(args) == 3 {

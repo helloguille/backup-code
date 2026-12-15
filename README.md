@@ -2,11 +2,11 @@
 
 You tell it what matters in plain words. It writes the backup plan as a
 declarative config, shows you the diff, and once you say yes it keeps that plan
-true: encrypted, deduplicated, verified snapshots on your disks, servers and
-cloud buckets.
+true: deduplicated, verified snapshots on your disks, servers and cloud
+buckets, encrypted or, set by set, readable without bak.
 
 ```
-bak                       dashboard: Overview | Snapshots | Disks | Log | Assistant
+bak                       dashboard: Overview | Plan | Snapshots | Disks | Log | Assistant
 ```
 
 An example conversation in the Assistant tab:
@@ -121,6 +121,40 @@ As in git, nothing inside a left-out folder can be included again: use
 absolute path in your home folder. Prefer anchored patterns (`/log/`): a plain
 `log/` also matches library folders such as `vendor/psr/log`.
 
+### Encrypted or not, per set
+
+Sets are encrypted by default. Add `"encryption": "none"` to a set to keep it
+readable without a password:
+
+```json
+"photos": { "include": ["~/Pictures"], "encryption": "none",
+            "targets": { "red": { "schedule": "daily", "keep": 30 } } }
+```
+
+Both kinds are the same repository format with the same features
+(snapshots, history, keep rules, restore, diff, checks). Only the key
+differs: an unencrypted set goes to a second repository next to the
+encrypted one, whose key opens with the published passphrase `bak-open`, so
+it needs no `bak init` and opens with bak alone. On a disk or local folder,
+bak also keeps the latest snapshot as plain files you can open in Finder or
+Explorer, without bak:
+
+```
+/Volumes/RED/bak/               encrypted sets
+/Volumes/RED/bak-open/          unencrypted sets
+/Volumes/RED/bak-latest/photos/ the latest backup of photos, as plain files
+```
+
+Older versions of an unencrypted set are read through bak (Snapshots tab,
+`bak restore`). Whoever has the disk, or the cloud provider, can read an
+unencrypted set.
+
+Changing a set's encryption leaves its snapshots in the other repository,
+and its backups wait until you migrate them: `bak migrate photos`, or **M**
+in Overview. It copies every snapshot with its date, checks each copy, then
+asks before removing the old ones. Run it again after an interruption: what
+was copied is skipped. Switching to encrypted also removes the readable copy.
+
 ### Rules next to the files: `.backup.json`
 
 A folder can declare its own rules, which apply there and below. Think of it as
@@ -133,11 +167,13 @@ A folder can declare its own rules, which apply there and below. Think of it as
 
 ## The dashboard
 
-`bak` opens five tabs:
+`bak` opens six tabs:
 
 - **Overview**: every set, its label (OK, due, failing), what it includes and
   leaves out with sizes, the next backup, the last backup and the last check.
   Enter opens any path to see why it is included or excluded; `p` edits the rule.
+- **Plan**: the config file in an editor. `ctrl+s` checks it as bak reads
+  it (with the line of any mistake) and saves it; `ctrl+r` drops your changes.
 - **Snapshots**: snapshots by date. Browse the files of any snapshot, see what
   changed, and restore a file or folder to where it came from (current versions
   are kept, renamed) or to a new folder.
@@ -155,10 +191,12 @@ The footer shows whether automatic backups are running.
 
 ```
 bak volume                detect disks and register them (also: bak volume add red /Volumes/RED)
-bak init ssd              create the encrypted repository on a storage (password goes to the system keyring)
+bak init ssd              create the encrypted repository on a storage (password goes to the system keyring;
+                          not needed for sets with "encryption": "none")
 bak backup [set] [--to s] back up now               bak backup --due    what the schedule says
 bak preview projects      what would be included and left out, and why, without reading files
-bak snapshots ssd         list snapshots
+bak snapshots ssd         list snapshots (both repositories)
+bak migrate photos        move a set's snapshots after its encryption changed
 bak diff                  what changed between two snapshots (asks for storage, set, from and to)
 bak ls ssd latest --set projects
 bak restore ssd latest --set projects --target ~/restore [--include path]
@@ -192,6 +230,9 @@ index/<id>      encrypted: blob to pack, offset, length
 snapshots/<id>  encrypted: time, set, paths, root tree, summary
 manifest.json   readable: which sets and snapshots are here (no file names)
 ```
+
+The no-password repository (`<storage>-open`) has the same layout; its
+master key is wrapped with the passphrase `bak-open` instead of yours.
 
 - **Chunking**: Rabin content-defined chunks (512 KiB to 8 MiB), so an edit
   uploads only the chunks around it.

@@ -166,6 +166,9 @@ type Snapshot struct {
 	Summary  *SnapshotSummary `json:"summary,omitempty"`
 
 	id ID // name of the snapshot file, set when loaded or saved
+
+	// Open is set when it was loaded from a no-password repository.
+	Open bool `json:"-"`
 }
 
 func (s *Snapshot) ID() ID      { return s.id }

@@ -57,7 +57,7 @@ func Rows(c *cfg.Config, st *cfg.State, now time.Time) []Row {
 				r.Health = healthNever
 			}
 		}
-		if !cfg.HasPassword(p.Storage) {
+		if !ops.Initialised(c, p.Set, p.Storage) {
 			r.Status, r.Health = "not initialised: bak init "+p.Storage, healthFail
 			if ok, why := ops.Available(c, p.Storage); !ok {
 				r.Status = why // init cannot help until the storage is there
@@ -65,6 +65,13 @@ func Rows(c *cfg.Config, st *cfg.State, now time.Time) []Row {
 		}
 		if run.LastError != "" && run.LastErrorAt.After(run.LastSuccess) {
 			r.Status, r.Health = "FAILED "+Ago(now, run.LastErrorAt)+": "+run.LastError, healthFail
+		}
+		if ops.NeedsMigration(c, p.Set, r.Run) {
+			to := "unencrypted"
+			if !c.Sets[p.Set].Open() {
+				to = "encrypted"
+			}
+			r.Status, r.Health = "MIGRATE now "+to+": its snapshots are still in the other repository; backups wait. Press M to move them", healthFail
 		}
 		switch next := sch.Next(run.LastSuccess); {
 		case sch.Manual():

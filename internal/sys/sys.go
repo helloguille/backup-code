@@ -60,3 +60,15 @@ var Name = sync.OnceValue(func() string {
 	}
 	return runtime.GOOS
 })
+
+// OpenFolder shows a folder in the file manager: Finder, Explorer, or the
+// desktop's default (xdg-open).
+func OpenFolder(dir string) error {
+	switch runtime.GOOS {
+	case "darwin":
+		return exec.Command("open", dir).Start()
+	case "windows":
+		return exec.Command("explorer", dir).Start()
+	}
+	return exec.Command("xdg-open", dir).Start()
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -88,4 +89,62 @@ func ReadJournal(n int) ([]JournalEntry, error) {
 		all = all[len(all)-n:]
 	}
 	return all, sc.Err()
+}
+
+// SeedJournal adds, once, what bak's state already records
+// (each set's last backup and last error, each storage's last check), so
+// the Log tab has a history from the first day it is shown.
+func SeedJournal(st *cfg.State) {
+	if st == nil {
+		return
+	}
+	have, _ := ReadJournal(1 << 20)
+	for _, e := range have {
+		if e.Source == "history" { // imported once already
+			return
+		}
+	}
+	var es []JournalEntry
+	for key, r := range st.Runs {
+		name := strings.Replace(key, "|", " → ", 1)
+		if !r.LastSuccess.IsZero() {
+			es = append(es, JournalEntry{At: r.LastSuccess, Text: fmt.Sprintf("backup %s: done %d files, +%s stored, %d warnings", name, r.Files, HumanBytes(r.NewBytes), r.Warnings)})
+		}
+		if r.LastError != "" && !r.LastErrorAt.IsZero() {
+			es = append(es, JournalEntry{At: r.LastErrorAt, Text: fmt.Sprintf("backup %s failed: %s", name, r.LastError)})
+		}
+	}
+	for name, v := range st.Verify {
+		if v.At.IsZero() {
+			continue
+		}
+		res := "ok: "
+		if !v.OK {
+			res = "failed: "
+		}
+		es = append(es, JournalEntry{At: v.At, Text: "check " + name + ": " + res + strings.TrimPrefix(strings.TrimPrefix(v.Summary, "ok: "), "failed: ")})
+	}
+	if len(es) == 0 {
+		return
+	}
+	for i := range es {
+		es[i].Source = "history"
+	}
+	// Merge with what is already written, in time order, and rewrite.
+	es = append(es, have...)
+	sort.SliceStable(es, func(i, j int) bool { return es[i].At.Before(es[j].At) })
+	journalMu.Lock()
+	defer journalMu.Unlock()
+	_ = os.MkdirAll(filepath.Dir(JournalPath()), 0o700)
+	tmp := JournalPath() + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return
+	}
+	for _, e := range es {
+		fmt.Fprintf(f, "%s  %-9s  %s\n", e.At.Local().Format("2006-01-02 15:04:05"), e.Source, e.Text)
+	}
+	if f.Close() == nil {
+		_ = os.Rename(tmp, JournalPath())
+	}
 }

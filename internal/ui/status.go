@@ -16,7 +16,6 @@ import (
 	"github.com/helloguille/bak/internal/assistant"
 	"github.com/helloguille/bak/internal/cfg"
 	"github.com/helloguille/bak/internal/ops"
-	"github.com/helloguille/bak/internal/volume"
 )
 
 type statusView struct {
@@ -91,17 +90,24 @@ func (v *statusView) update(m *model, msg tea.Msg) tea.Cmd {
 		v.closed = !v.closed
 	case "b":
 		m.enqueue(assistant.Job{Kind: "backup", Set: r.Set, Storage: r.Storage})
-	case "S":
-		if !m.auto.Running(time.Now()) {
-			return installAuto()
+	case "B": // every set to every storage it can reach now
+		var skipped []string
+		for _, r := range rows {
+			ok, _ := ops.Available(m.cfg, r.Storage)
+			if !ok || !ops.Initialised(m.cfg, r.Set, r.Storage) || ops.NeedsMigration(m.cfg, r.Set, r.Run) {
+				skipped = append(skipped, r.Set+" → "+r.Storage)
+				continue
+			}
+			m.enqueue(assistant.Job{Kind: "backup", Set: r.Set, Storage: r.Storage})
 		}
-	case "B":
-		due := ops.Due(m.cfg, m.state, time.Now())
-		for _, p := range due {
-			m.enqueue(assistant.Job{Kind: "backup", Set: p.Set, Storage: p.Storage})
+		if len(skipped) > 0 {
+			m.flash = "not now (storage not reachable or not set up): " + strings.Join(skipped, ", ")
 		}
-		if len(due) == 0 {
-			m.flash = "nothing is due"
+	case "M":
+		if ops.NeedsMigration(m.cfg, r.Set, r.Run) {
+			m.enqueue(assistant.Job{Kind: "migrate", Set: r.Set, Storage: r.Storage})
+		} else {
+			m.flash = r.Set + " → " + r.Storage + ": nothing to migrate"
 		}
 	case "c":
 		m.enqueue(assistant.Job{Kind: "check", Storage: r.Storage})
@@ -121,16 +127,12 @@ func (v *statusView) view(m *model) string {
 	}
 	if m.cfgErr != nil {
 		return "\n " + sFail.Render("Config problem") + "\n\n " + strings.ReplaceAll(m.cfgErr.Error(), "\n", "\n ") +
-			"\n\n " + sDim.Render("Fix it with `bak config`, or ask the assistant (tab 4) to write one with you.")
+			"\n\n " + sDim.Render("Fix it in Plan (tab "+tabKey(tabPlan)+"), or ask the assistant (tab "+tabKey(tabAssistant)+") to write one with you.")
 	}
-	banner := ""
-	if n := newDisks(m.cfg); n != "" {
-		banner = "\n " + sAccent.Render("● ") + n + sDim.Render(", press ") + sKey.Render("3") + sDim.Render(" to register") + "\n"
-	}
-	banner = "\n " + autoLine(m.auto, time.Now()) + "\n" + banner
+	banner := "\n " + autoLine(m.auto, time.Now(), m.reach()) + "\n"
 	rows := Rows(m.cfg, m.state, time.Now())
 	if len(rows) == 0 {
-		return banner + "\n " + sDim.Render("No sets configured yet. Ask the assistant (tab 4) or run `bak config`.")
+		return banner + "\n " + sDim.Render("No sets configured yet. Ask the assistant (tab "+tabKey(tabAssistant)+") or write it in Plan (tab "+tabKey(tabPlan)+").")
 	}
 	if v.cursor >= len(rows) {
 		v.cursor = len(rows) - 1
@@ -188,14 +190,17 @@ func (v *statusView) view(m *model) string {
 			b.WriteString(" " + cell(sDim.Render(l), w) + "\n")
 		}
 	}
+	rows = Rows(m.cfg, m.state, time.Now())
 	if v.inSet {
-		if rows := Rows(m.cfg, m.state, time.Now()); v.cursor < len(rows) && v.selectedExcl(m, rows[v.cursor].Set, len(ops.Includes(m.cfg.Sets[rows[v.cursor].Set]))) != nil {
-			b.WriteString("\n " + help("↑↓", "select path", "enter/→", "path report", "p", "edit the rule", "esc/←", "back to sets", "r", "rescan"))
+		if v.cursor < len(rows) && v.selectedExcl(m, rows[v.cursor].Set, len(ops.Includes(m.cfg.Sets[rows[v.cursor].Set]))) != nil {
+			b.WriteString("\n " + help("p", "edit the rule", "esc", "back to sets", "r", "rescan"))
 		} else {
-			b.WriteString("\n " + help("↑↓", "select path", "enter/→", "path report", "p", "edit .backup.json", "esc/←", "back to sets", "b", "back up", "r", "rescan"))
+			b.WriteString("\n " + help("p", "edit .backup.json", "esc", "back to sets", "b", "back up this set now", "r", "rescan"))
 		}
+	} else if v.cursor < len(rows) && ops.NeedsMigration(m.cfg, rows[v.cursor].Set, rows[v.cursor].Run) {
+		b.WriteString("\n " + help("M", "migrate its snapshots", "c", "check", "r", "rescan"))
 	} else {
-		b.WriteString("\n " + help("↑↓", "select", "enter/→", "open set", "b", "back up", "B", "all due", "S", "automatic", "c", "check", "p", "prune", "r", "rescan"))
+		b.WriteString("\n " + help("b", "back up this set now", "B", "back up everything now", "c", "check", "p", "prune", "r", "rescan"))
 	}
 	return b.String()
 }
@@ -224,20 +229,14 @@ func (v *statusView) detailView(m *model, r Row, width int) string {
 	// Fit the two lists into the screen: what is left after the table,
 	// the fixed lines of this panel and the help line.
 	used := 4 + 2 + 2 + 19
-	if newDisks(m.cfg) != "" {
-		used += 2
-	}
 	listN := max(2, (m.bodyHeight()-used)/2)
 	label, why := m.statusBadge(r)
-	head := label + "  " + sDim.Render("set ") + sKey.Render(r.Set) + sDim.Render("  →  storage ") + sBold.Render(r.Storage)
-	if sc != nil && !sc.at.IsZero() {
-		head += sDim.Render(fmt.Sprintf("   scanned %s in %s", sc.at.Local().Format("15:04"), sc.took.Round(time.Second)))
-	}
+	head := label + "  " + sDim.Render("storage ") + sBold.Render(r.Storage) + sDim.Render("  →  set ") + sKey.Render(r.Set)
 	if sc != nil && sc.running && !sc.at.IsZero() { // a rescan: the old numbers stay meanwhile
 		head += "   " + m.spin.View() + sDim.Render(" scanning again…")
 	}
 	lines = append(lines, head)
-	if why != "" { // what the label means: a failure, a missing disk, …
+	if why != "" && !strings.Contains(label, "OFFLINE") { // what the label means; OFFLINE says it already
 		lines = append(lines, why)
 	}
 	lines = append(lines, "")
@@ -272,12 +271,13 @@ func (v *statusView) detailView(m *model, r Row, width int) string {
 			if i < len(set.Include) {
 				label = set.Include[i] // as written in the config
 			}
+			size, files := ops.HumanBytes(d.Bytes), humanize.Comma(d.Files)
 			if v.inSet && i == v.pathCursor {
 				label = "▌ " + label
 			} else if v.inSet {
 				label = "  " + label // line up with the selected row
 			}
-			in = append(in, []string{"", label, ops.HumanBytes(d.Bytes), humanize.Comma(d.Files)})
+			in = append(in, []string{"", label, size, files})
 		}
 		// One table: the includes, then what is left out of them, each
 		// group opened by a line with its totals.
@@ -359,16 +359,20 @@ func (v *statusView) detailView(m *model, r Row, width int) string {
 		}
 		due := sch.Next(last)
 		if at, ok := m.auto.Expected(due, now); ok {
-			kv("when", sDim.Render("in "+Until(now, at)))        // grey: the future matters less than what happened
-			if ok, why := ops.Available(m.cfg, r.Storage); !ok { // only worth saying when it is not
-				kv("needs", sWarn.Render(why))
-			}
+			kv("when", sDim.Render("in "+Until(now, at))) // grey: the future matters less than what happened
 		} else {
 			kv("due", dueText(now, due)) // whether it starts on its own: the footer says
 		}
 	}
 	kv("every", sDim.Render(r.Pair.Target.Schedule))
 	kv("keeps", sDim.Render(r.Pair.Target.Keep.String())) // the storage is in the panel's title
+	if set.Open() {                                       // encrypted is the default: only the exception is said
+		val := sWarn.Render("no")
+		if dir, err := ops.LatestDir(m.cfg, r.Storage, r.Set); err == nil && dir != "" {
+			val += sDim.Render(" | readable copy " + tilde(dir))
+		}
+		kv("encrypted", val)
+	}
 	card("NEXT BACKUP")
 
 	switch {
@@ -431,30 +435,6 @@ func describeStorage(c *cfg.Config, s *cfg.Storage) string {
 		return "s3 " + s.Endpoint + "/" + s.Bucket + "/" + s.Prefix
 	}
 	return s.Type
-}
-
-// newDisks names external, writable, unregistered disks that are mounted now.
-func newDisks(c *cfg.Config) string {
-	var names []string
-	for _, in := range volume.Mounted() {
-		if !in.External || !in.Writable || in.TimeMachine {
-			continue
-		}
-		known := false
-		for _, v := range c.Volumes {
-			known = known || strings.EqualFold(v.UUID, in.UUID)
-		}
-		if !known {
-			names = append(names, in.Name)
-		}
-	}
-	switch len(names) {
-	case 0:
-		return ""
-	case 1:
-		return "New disk detected: " + sBold.Render(names[0])
-	}
-	return fmt.Sprintf("%d new disks detected: %s", len(names), sBold.Render(strings.Join(names, ", ")))
 }
 
 // originLabel says where an exclude rule was written, in words:
@@ -562,6 +542,11 @@ var (
 )
 
 // badge draws a short status word on a coloured background.
+// offlineLabel is how a storage that cannot be reached is named everywhere.
+func offlineLabel(storage string) string {
+	return badge("OFFLINE", cGrey) + " " + sDim.Render("storage ") + sBold.Render(storage)
+}
+
 func badge(word string, bg lipgloss.TerminalColor) string {
 	return lipgloss.NewStyle().Bold(true).Padding(0, 1).
 		Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#16161E"}).Background(bg).Render(word)
@@ -589,6 +574,8 @@ func (m *model) statusBadge(r Row) (string, string) {
 		}
 	}
 	switch {
+	case strings.HasPrefix(r.Status, "MIGRATE "):
+		return badge("MIGRATE", cFail), strings.TrimPrefix(r.Status, "MIGRATE ")
 	case strings.HasPrefix(r.Status, "FAILED "):
 		return badge("FAILED", cFail), strings.TrimPrefix(r.Status, "FAILED ")
 	case r.Health == healthFail:
@@ -623,7 +610,7 @@ func (v *statusView) selectedExcl(m *model, set string, nPaths int) *leftOut {
 
 // autoBadgeOf is the one way automatic backups are shown, in Overview and
 // in the footer: "automatic backups" and a coloured label.
-func autoBadgeOf(s sched.Status, now time.Time) string {
+func autoBadgeOf(s sched.Status, now time.Time, r reach) string {
 	label := sDim.Render("automatic backups ")
 	switch {
 	case !s.Installed:
@@ -632,22 +619,58 @@ func autoBadgeOf(s sched.Status, now time.Time) string {
 		return label + badge("STOPPED", cFail)
 	case !s.LastCheck.IsZero() && !s.Running(now):
 		return label + badge("LATE", cWarn)
+	case r.total > 0 && len(r.off) == r.total:
+		return label + badge("WAITING", cWarn)
+	case len(r.off) > 0:
+		return label + badge("PARTIAL", cWarn)
 	}
 	return label + badge("ON", cOK)
 }
 
+// reach says which storages the sets back up to cannot be reached now
+// (a disk that is unplugged): the hourly job runs, but cannot back up there.
+type reach struct {
+	off   []string // the storages that cannot be reached
+	total int      // storages in use
+}
+
+func (m *model) reach() reach {
+	var r reach
+	if m.cfg == nil { // the config does not load: nothing to reach yet
+		return r
+	}
+	seen := map[string]bool{}
+	for _, p := range m.cfg.Pairs() {
+		if seen[p.Storage] {
+			continue
+		}
+		seen[p.Storage] = true
+		r.total++
+		if ok, _ := ops.Available(m.cfg, p.Storage); !ok {
+			r.off = append(r.off, p.Storage)
+		}
+	}
+	return r
+}
+
 // autoLine is the badge with what it means, for the top of Overview.
-func autoLine(s sched.Status, now time.Time) string {
-	out := autoBadgeOf(s, now) + "  "
+func autoLine(s sched.Status, now time.Time, r reach) string {
+	out := autoBadgeOf(s, now, r) + "  "
 	switch {
 	case !s.Installed:
 		return out + sDim.Render("nothing runs on its own; NEXT is only when a backup is due. Press ") + sKey.Render("S") + sDim.Render(" to turn on")
 	case !s.Loaded:
 		return out + sDim.Render("installed but not active. Press ") + sKey.Render("S") + sDim.Render(" to start it again")
+	case !s.LastCheck.IsZero() && !s.Running(now):
+		return out + sDim.Render("last hourly check "+Ago(now, s.LastCheck)+"; the computer may have slept. Press ") + sKey.Render("S") + sDim.Render(" to restart it")
+	case len(r.off) > 0:
+		var names []string
+		for _, n := range r.off {
+			names = append(names, offlineLabel(n))
+		}
+		return out + strings.Join(names, "  ")
 	case s.LastCheck.IsZero():
 		return out + sDim.Render("checks every hour, first check soon")
-	case !s.Running(now):
-		return out + sDim.Render("last hourly check "+Ago(now, s.LastCheck)+"; the computer may have slept. Press ") + sKey.Render("S") + sDim.Render(" to restart it")
 	}
 	return out + sDim.Render("checks every hour, last check "+Ago(now, s.LastCheck))
 }
@@ -788,6 +811,9 @@ func groupList(pathW int, rows [][]string, kinds []byte) string {
 // with its storage when it has several, or a set and a time ago), plus 30%.
 func listInner(c *cfg.Config) int {
 	natural := 0
+	if c == nil {
+		return 16
+	}
 	for name, set := range c.Sets {
 		n := len([]rune(name))
 		if len(set.Targets) > 1 {

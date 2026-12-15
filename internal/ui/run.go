@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/helloguille/bak/internal/sched"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -41,15 +42,21 @@ func send(msg tea.Msg) {
 
 const (
 	tabStatus = iota
+	tabPlan
 	tabSnapshots
 	tabDisks
 	tabLog
 	tabAssistant
 )
 
-var tabNames = []string{"Overview", "Snapshots", "Disks", "Log", "Assistant"}
+var tabNames = []string{"Overview", "Plan", "Snapshots", "Disks", "Log", "Assistant"}
+
+// tabKey is the number that opens a tab.
+func tabKey(t int) string { return fmt.Sprint(t + 1) }
 
 type model struct {
+	confirm *confirm // a yes/no question waiting in the footer
+
 	ctx    context.Context
 	cfg    *cfg.Config
 	cfgErr error
@@ -58,6 +65,7 @@ type model struct {
 	tab    int
 
 	status statusView
+	plan   planView
 	snaps  snapsView
 	chat   chatView
 
@@ -93,6 +101,7 @@ type (
 		job assistant.Job
 		err error
 		msg string
+		ask *confirm // a question to ask once it is done
 	}
 	queueJobMsg assistant.Job
 )
@@ -101,8 +110,13 @@ func newModel(ctx context.Context) *model {
 	m := &model{ctx: ctx, spin: spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(sAccent))}
 	m.reload()
 	m.chat = newChat(ctx)
+	m.plan = newPlanView()
 	if m.cfgErr != nil {
-		m.tab = tabAssistant // no usable config: start where help is
+		m.tab = tabAssistant // no config yet: start where help is
+		if _, err := os.Stat(cfg.Path()); err == nil {
+			m.tab = tabPlan // one with a mistake: show it, marked
+			m.plan.activate()
+		}
 	}
 	return m
 }
@@ -132,6 +146,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.w, m.h = msg.Width, msg.Height
 		m.chat.resize(m.w, m.bodyHeight())
 		m.snaps.resize(m.w, m.bodyHeight())
+		m.plan.resize(m.w, m.bodyHeight())
 	case tickMsg:
 		m.frame++
 		if m.job == nil && len(m.queue) > 0 {
@@ -238,6 +253,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.flash = line
 		m.job = nil
 		m.reload()
+		m.confirm = msg.ask
 		if msg.job.Kind == "backup" {
 			m.scanForce = true // files were read: the picture may have moved
 		}
@@ -249,6 +265,15 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tea.KeyMsg:
 		m.flash = "" // footer notices last until the next key
+		if q := m.confirm; q != nil {
+			m.confirm = nil
+			if msg.String() == "y" {
+				m.enqueue(q.job)
+			} else {
+				m.flash = "kept; remove them later with: bak migrate " + q.job.Set + " " + q.job.Storage + " --yes"
+			}
+			return m, nil
+		}
 		if c, handled := m.globalKey(msg); handled {
 			return m, c
 		}
@@ -274,7 +299,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case replyMsg:
 		c := m.chat.update(m, msg)
 		if m.tab != tabAssistant {
-			m.flash = sOK.Render("● the assistant answered, press 5")
+			m.flash = sOK.Render("● the assistant answered, press " + tabKey(tabAssistant))
 		}
 		return m, c
 	}
@@ -283,6 +308,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m.tab {
 	case tabStatus:
 		c = m.status.update(m, msg)
+	case tabPlan:
+		c = m.plan.update(m, msg)
 	case tabSnapshots:
 		c = m.snaps.update(m, msg)
 	case tabLog:
@@ -296,23 +323,37 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *model) globalKey(k tea.KeyMsg) (tea.Cmd, bool) {
 	typing := m.tab == tabAssistant && m.chat.typing() ||
 		m.tab == tabDisks && m.wiz != nil && m.wiz.step == stepForm
+	if m.tab == tabPlan && m.plan.editing { // tab indents there; shift+tab still cycles the tabs
+		if k.String() == "shift+tab" {
+			return m.switchTab((m.tab + 1) % len(tabNames)), true
+		}
+		if k.String() == "ctrl+c" {
+			if m.job != nil {
+				m.job.cancel()
+			}
+			return tea.Quit, true
+		}
+		return nil, false
+	}
 	switch k.String() {
 	case "ctrl+c":
 		if m.job != nil {
 			m.job.cancel()
 		}
 		return tea.Quit, true
-	case "tab":
+	case "shift+tab", "tab": // shift+tab is the one key that cycles everywhere
 		return m.switchTab((m.tab + 1) % len(tabNames)), true
-	case "shift+tab":
-		return m.switchTab((m.tab + len(tabNames) - 1) % len(tabNames)), true
 	}
 	if typing {
 		return nil, false
 	}
 	switch k.String() {
-	case "1", "2", "3", "4", "5":
+	case "1", "2", "3", "4", "5", "6":
 		return m.switchTab(int(k.String()[0] - '1')), true
+	case "S": // from any tab: the footer offers it
+		if !m.auto.Running(time.Now()) {
+			return installAuto(), true
+		}
 	case "x":
 		if m.job != nil {
 			m.job.cancel()
@@ -326,6 +367,8 @@ func (m *model) globalKey(k tea.KeyMsg) (tea.Cmd, bool) {
 func (m *model) switchTab(t int) tea.Cmd {
 	m.tab = t
 	switch t {
+	case tabPlan:
+		return m.plan.activate()
 	case tabSnapshots:
 		return m.snaps.activate(m)
 	case tabDisks:
@@ -409,6 +452,25 @@ func (m *model) startNext() tea.Cmd {
 			}
 		case "prune":
 			err = ops.ForgetAndPrune(ctx, c, j.Storage, false, logf)
+		case "migrate":
+			var res *ops.MigrateResult
+			if res, err = ops.Migrate(ctx, c, j.Set, j.Storage, logf); err == nil {
+				to, from := "unencrypted", "encrypted"
+				if !res.ToOpen {
+					to, from = from, to
+				}
+				msg = fmt.Sprintf("%d snapshots moved to the %s repository, checked", res.Copied+res.Skipped, to)
+				if res.Old > 0 {
+					ask := &confirm{text: fmt.Sprintf("Remove the %d old %s snapshots of %s from %s? y/n", res.Old, from, j.Set, j.Storage),
+						job: assistant.Job{Kind: "remove-old", Set: j.Set, Storage: j.Storage}}
+					return jobDoneMsg{job: j, msg: msg, ask: ask}
+				}
+			}
+		case "remove-old":
+			var n int
+			if n, err = ops.RemoveMigrated(ctx, c, j.Set, j.Storage, logf); err == nil {
+				msg = fmt.Sprintf("%d old snapshots removed", n)
+			}
 		default:
 			err = fmt.Errorf("unknown job %q", j.Kind)
 		}
@@ -451,11 +513,17 @@ func (m *model) tabView() string {
 	switch m.tab {
 	case tabStatus:
 		body = m.status.view(m)
+	case tabPlan:
+		body = m.plan.view(m)
 	case tabSnapshots:
 		body = m.snaps.view(m)
 	case tabDisks:
 		if m.wiz != nil {
-			body = "\n " + strings.ReplaceAll(m.wiz.view(m.w-2), "\n", "\n ")
+			if m.wiz.inTab && m.wiz.step == stepPick {
+				body = m.disksView()
+			} else {
+				body = "\n " + strings.ReplaceAll(m.wiz.view(m.w-2), "\n", "\n ")
+			}
 		}
 	case tabLog:
 		body = m.logs.view(m)
@@ -484,19 +552,32 @@ func (m *model) autoBadge() string {
 		return ""
 	}
 	now := time.Now()
-	pulse := " "
-	if m.auto.Installed && m.auto.Loaded && (m.auto.LastCheck.IsZero() || m.auto.Running(now)) {
+	pulse, r := " ", m.reach()
+	if m.auto.Installed && m.auto.Loaded && (m.auto.LastCheck.IsZero() || m.auto.Running(now)) && len(r.off) == 0 {
 		pulse = sOK.Render([]string{"∙", "•", "●", "•"}[m.frame%4])
 	}
-	return pulse + " " + autoBadgeOf(m.auto, now)
+	out := pulse + " " + autoBadgeOf(m.auto, now, r)
+	if a := m.auto; !a.Installed || !a.Loaded || (!a.LastCheck.IsZero() && !a.Running(now)) { // OFF, STOPPED or LATE: S turns it on
+		out = help("S", "start") + "  " + out
+	}
+	return out
+}
+
+// confirm is a yes/no question in the footer; y runs job.
+type confirm struct {
+	text string
+	job  assistant.Job
 }
 
 func (m *model) footerLeft() string {
+	if m.confirm != nil {
+		return " " + sWarn.Render("● "+m.confirm.text)
+	}
 	if m.chat.approval != nil && m.tab != tabAssistant {
-		return " " + sWarn.Render("● the assistant is waiting for your approval, press 5")
+		return " " + sWarn.Render("● the assistant is waiting for your approval, press "+tabKey(tabAssistant))
 	}
 	if m.chat.question != nil && m.tab != tabAssistant {
-		return " " + sWarn.Render("● the assistant has a question for you, press 5")
+		return " " + sWarn.Render("● the assistant has a question for you, press "+tabKey(tabAssistant))
 	}
 	if m.job != nil {
 		el := time.Since(m.job.start).Round(time.Second)
@@ -510,7 +591,7 @@ func (m *model) footerLeft() string {
 		return cell(" "+m.flash, m.w)
 	}
 	if m.chat.busy && m.tab != tabAssistant {
-		return " " + m.spin.View() + sDim.Render(" assistant: "+m.chat.activity+"  (4 to watch)") + "   " + help("tab", "switch", "ctrl+c", "quit")
+		return " " + m.spin.View() + sDim.Render(" assistant: "+m.chat.activity+"  ("+tabKey(tabAssistant)+" to watch)") + "   " + help("shift+tab", "cycle tabs", "ctrl+c", "quit")
 	}
-	return " " + help("tab", "switch", "ctrl+c", "quit")
+	return " " + help("shift+tab", "cycle tabs", "ctrl+c", "quit")
 }

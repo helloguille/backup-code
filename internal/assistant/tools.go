@@ -311,6 +311,9 @@ type statusRow struct {
 	Warnings                     int    `json:",omitempty"`
 	Initialised                  bool
 	Unavailable                  string `json:",omitempty"` // why the storage cannot be reached
+	Unencrypted                  bool   `json:",omitempty"`
+	ReadableCopy                 string `json:",omitempty"` // the latest snapshot as plain files
+	NeedsMigration               string `json:",omitempty"`
 }
 
 // status is the get_status tool: every set → storage, plus checks.
@@ -338,9 +341,17 @@ func statusRows(c *cfg.Config) ([]statusRow, error) {
 	auto := sched.Get()
 	var rows []row
 	for _, p := range c.Pairs() {
-		r := row{Set: p.Set, Storage: p.Storage, Schedule: p.Target.Schedule, Keep: p.Target.Keep.String(), Initialised: cfg.HasPassword(p.Storage)}
+		r := row{Set: p.Set, Storage: p.Storage, Schedule: p.Target.Schedule, Keep: p.Target.Keep.String(), Initialised: ops.Initialised(c, p.Set, p.Storage)}
 		if ok, why := ops.Available(c, p.Storage); !ok {
 			r.Unavailable = why
+		}
+		if r.Unencrypted = c.Sets[p.Set].Open(); r.Unencrypted {
+			if dir, err := ops.LatestDir(c, p.Storage, p.Set); err == nil {
+				r.ReadableCopy = dir
+			}
+		}
+		if ops.NeedsMigration(c, p.Set, st.Runs[p.Key()]) {
+			r.NeedsMigration = "encryption changed; backups wait until the user runs bak migrate " + p.Set + " " + p.Storage + " (or M in Overview)"
 		}
 		sch, _ := cfg.ParseSchedule(p.Target.Schedule)
 		var last time.Time
@@ -382,12 +393,7 @@ func statusRows(c *cfg.Config) ([]statusRow, error) {
 }
 
 func listSnapshots(ctx context.Context, c *cfg.Config, storage, set string) (any, error) {
-	repo, err := ops.Open(ctx, c, storage)
-	if err != nil {
-		return nil, err
-	}
-	defer repo.Close()
-	snaps, err := repo.Snapshots(ctx)
+	snaps, err := ops.Snapshots(ctx, c, storage)
 	if err != nil {
 		return nil, err
 	}
@@ -396,6 +402,7 @@ func listSnapshots(ctx context.Context, c *cfg.Config, storage, set string) (any
 	}
 	type item struct {
 		ID, Time, Set string
+		Unencrypted   bool   `json:",omitempty"`
 		Files         int64  `json:",omitempty"`
 		Size, Added   string `json:",omitempty"`
 		Warnings      int    `json:",omitempty"`
@@ -405,7 +412,7 @@ func listSnapshots(ctx context.Context, c *cfg.Config, storage, set string) (any
 		if i == 50 {
 			break
 		}
-		it := item{ID: sn.ID().Str(), Time: sn.Time.Local().Format("2006-01-02 15:04"), Set: sn.Set}
+		it := item{ID: sn.ID().Str(), Time: sn.Time.Local().Format("2006-01-02 15:04"), Set: sn.Set, Unencrypted: sn.Open}
 		if s := sn.Summary; s != nil {
 			it.Files, it.Size, it.Added, it.Warnings = s.TotalFiles, ops.HumanBytes(s.TotalBytes), ops.HumanBytes(s.BytesAdded), len(s.Warnings)
 		}
@@ -421,12 +428,7 @@ func diffSnapshots(ctx context.Context, c *cfg.Config, storage, set, from, to st
 	if to == "" {
 		to = "latest"
 	}
-	repo, err := ops.Open(ctx, c, storage)
-	if err != nil {
-		return nil, err
-	}
-	defer repo.Close()
-	snaps, err := repo.Snapshots(ctx)
+	snaps, err := ops.Snapshots(ctx, c, storage)
 	if err != nil {
 		return nil, err
 	}
@@ -438,6 +440,11 @@ func diffSnapshots(ctx context.Context, c *cfg.Config, storage, set, from, to st
 	if err != nil {
 		return nil, err
 	}
+	repo, err := ops.OpenPair(ctx, c, storage, a, b)
+	if err != nil {
+		return nil, err
+	}
+	defer repo.Close()
 	var changes []string
 	st, err := diff.Trees(ctx, repo, a.Tree, b.Tree, func(ch diff.Change) {
 		if len(changes) < 200 {

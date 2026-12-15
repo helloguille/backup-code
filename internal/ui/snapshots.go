@@ -67,12 +67,7 @@ func (v *snapsView) activate(m *model) tea.Cmd {
 	c := m.cfg
 	ctx := m.ctx
 	return func() tea.Msg {
-		repo, err := ops.Open(ctx, c, st)
-		if err != nil {
-			return snapsLoadedMsg{storage: st, err: err}
-		}
-		defer repo.Close()
-		list, err := repo.Snapshots(ctx)
+		list, err := ops.Snapshots(ctx, c, st)
 		return snapsLoadedMsg{storage: st, list: list, err: err}
 	}
 }
@@ -186,7 +181,7 @@ func (v *snapsView) openDiff(m *model) tea.Cmd {
 	sn := v.list[v.cursor]
 	var prev *bak.Snapshot
 	for _, o := range v.list.OfSet(sn.Set) {
-		if o.Time.Before(sn.Time) {
+		if o.Time.Before(sn.Time) && o.Open == sn.Open {
 			prev = o
 			break
 		}
@@ -196,7 +191,7 @@ func (v *snapsView) openDiff(m *model) tea.Cmd {
 	v.vp.SetContent(v.diffText)
 	c, st, ctx := m.cfg, v.loaded, m.ctx
 	return func() tea.Msg {
-		repo, err := ops.Open(ctx, c, st)
+		repo, err := ops.OpenSnapshot(ctx, c, st, sn)
 		if err != nil {
 			return diffLoadedMsg{err: err}
 		}
@@ -263,7 +258,11 @@ func (v *snapsView) view(m *model) string {
 		b.WriteString(" " + m.spin.View() + sDim.Render(" opening repository…"))
 		return b.String()
 	case v.err != nil:
-		b.WriteString(" " + sFail.Render(v.err.Error()))
+		if ok, _ := ops.Available(m.cfg, v.loaded); !ok { // named as everywhere else
+			b.WriteString(" " + offlineLabel(v.loaded))
+		} else {
+			b.WriteString(" " + sFail.Render(v.err.Error()))
+		}
 		return b.String()
 	case len(v.list) == 0:
 		b.WriteString(" " + sDim.Render("no snapshots yet"))

@@ -26,6 +26,10 @@ type RunState struct {
 	NewBytes     int64     `json:"new_bytes,omitempty"` // bytes actually uploaded (after dedup + compression)
 	Warnings     int       `json:"warnings,omitempty"`
 	Duration     string    `json:"duration,omitempty"`
+	// Open: the last backup went to the no-password repository. When the
+	// set's encryption changes, the snapshots are in the other one until
+	// they are migrated (bak migrate).
+	Open bool `json:"open,omitempty"`
 }
 
 // VerifyState records the last verification of one storage.

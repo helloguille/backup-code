@@ -47,6 +47,19 @@ type Result struct {
 
 func (r *Result) OK() bool { return len(r.Errors) == 0 }
 
+// Merge adds another repository's result (a storage holds up to two).
+func (r *Result) Merge(o *Result) {
+	r.Snapshots += o.Snapshots
+	r.Trees += o.Trees
+	r.Blobs += o.Blobs
+	r.Packs += o.Packs
+	r.PacksRead += o.PacksRead
+	r.BytesRead += o.BytesRead
+	r.FilesCompared += o.FilesCompared
+	r.Errors = append(r.Errors, o.Errors...)
+	r.Warnings = append(r.Warnings, o.Warnings...)
+}
+
 func (r *Result) errorf(f string, a ...any) {
 	if len(r.Errors) < 100 {
 		r.Errors = append(r.Errors, fmt.Sprintf(f, a...))

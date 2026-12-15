@@ -28,6 +28,7 @@ func (l *logView) load(m *model) {
 		l.ready = true
 	}
 	l.vp.Width, l.vp.Height = m.w-2, h
+	ops.SeedJournal(m.state) // the first time: the history bak already records
 	entries, err := ops.ReadJournal(2000)
 	l.err, l.dirty = err, false
 	var b strings.Builder
@@ -88,7 +89,7 @@ func (l *logView) view(m *model) string {
 		l.load(m)
 	}
 	var b strings.Builder
-	b.WriteString("\n " + sDim.Render("everything bak did here: the hourly job (auto), commands (cli) and this dashboard | ") + sDim.Render(tilde(ops.JournalPath())) + "\n\n")
+	b.WriteString("\n " + sDim.Render("everything bak did here: the hourly job (auto), commands (cli), this dashboard, and earlier records (history) | ") + sDim.Render(tilde(ops.JournalPath())) + "\n\n")
 	switch {
 	case l.err != nil:
 		b.WriteString(" " + sFail.Render(l.err.Error()))

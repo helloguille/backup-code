@@ -111,6 +111,9 @@ func (r *Repository) AddKey(ctx context.Context, password string) error {
 	return r.be.Save(ctx, backend.Handle{Type: backend.KeyFile, Name: bak.Hash(data).String()}, data)
 }
 
+// ErrNotRepository means the place holds no bak repository yet.
+var ErrNotRepository = errors.New("not a bak repository (run `bak init`)")
+
 // Open unlocks an existing repository.
 func Open(ctx context.Context, be backend.Backend, password string, parallel int) (*Repository, error) {
 	var names []string
@@ -118,7 +121,7 @@ func Open(ctx context.Context, be backend.Backend, password string, parallel int
 		return nil, err
 	}
 	if len(names) == 0 {
-		return nil, fmt.Errorf("%s is not a bak repository (run `bak init`)", be.Location())
+		return nil, fmt.Errorf("%s: %w", be.Location(), ErrNotRepository)
 	}
 	var key *crypto.Key
 	for _, n := range names {

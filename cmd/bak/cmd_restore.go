@@ -32,19 +32,11 @@ It never writes over the original location unless --target is /.
 			if err != nil {
 				return err
 			}
-			repo, err := ops.Open(cmd.Context(), c, args[0])
+			repo, sn, _, err := ops.OpenRef(cmd.Context(), c, args[0], set, args[1])
 			if err != nil {
 				return err
 			}
 			defer repo.Close()
-			snaps, err := repo.Snapshots(cmd.Context())
-			if err != nil {
-				return err
-			}
-			sn, err := ops.FindSnapshot(snaps, set, args[1])
-			if err != nil {
-				return err
-			}
 			if include != "" {
 				include = bak.SnapshotPath(expand(include))
 			}

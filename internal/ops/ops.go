@@ -72,14 +72,14 @@ func Available(c *cfg.Config, name string) (bool, string) {
 	}
 	if st.Type == "local" && st.Volume != "" {
 		if _, err := LocalPath(c, st); err != nil {
-			return false, "waiting for disk " + c.Volumes[st.Volume].Label
+			return false, "OFFLINE storage " + name + " (disk " + c.Volumes[st.Volume].Label + " not connected)"
 		}
 	}
 	if st.Type == "local" && st.Volume == "" {
 		// bak init creates the folder itself, but not the disk it is on
 		parent := filepath.Dir(cfg.ExpandHome(st.Path))
 		if _, err := os.Stat(parent); err != nil {
-			return false, parent + " not found: wrong path or disk not connected"
+			return false, "OFFLINE storage " + name + " (" + parent + " not found: wrong path or disk not connected)"
 		}
 	}
 	return true, ""
@@ -223,6 +223,7 @@ func Backup(ctx context.Context, c *cfg.Config, setName, stName string, prog *ar
 			r.Files, r.Bytes, r.NewBytes = sum.TotalFiles, sum.TotalBytes, sum.BytesAdded
 			r.Warnings = len(sum.Warnings)
 			r.Duration = time.Since(start).Round(time.Second).String()
+			r.Open = set.Open()
 		})
 	}()
 
@@ -231,8 +232,12 @@ func Backup(ctx context.Context, c *cfg.Config, setName, stName string, prog *ar
 		return nil, err
 	}
 	defer unlock()
+	if state, _ := cfg.LoadState(); state != nil && NeedsMigration(c, setName, state.Runs[key]) {
+		return nil, fmt.Errorf("%s changed to %s: its snapshots on %s are still %s. Run `bak migrate %s %s` (or press M) first",
+			setName, kindWord(set.Open()), stName, kindWord(!set.Open()), setName, stName)
+	}
 	logf.log("opening %s", stName)
-	repo, err := Open(ctx, c, stName)
+	repo, err := OpenFor(ctx, c, stName, set.Open(), true)
 	if err != nil {
 		return nil, err
 	}
@@ -294,6 +299,13 @@ func Backup(ctx context.Context, c *cfg.Config, setName, stName string, prog *ar
 	} else if c.WriteManifest(stName) {
 		logf.log("manifest updated: %s", ManifestJSON)
 	}
+	if set.Open() {
+		if dir, err := UpdateLatest(ctx, c, stName, repo, sn); err != nil {
+			logf.log("warning: readable copy not updated: %v", err)
+		} else if dir != "" {
+			logf.log("readable copy updated: %s", dir)
+		}
+	}
 	return res, nil
 }
 
@@ -324,25 +336,42 @@ func prune(ctx context.Context, repo *repository.Repository, logf Logf) (reposit
 	return repo.Prune(ctx, used, func(s string) { logf.log("%s", s) })
 }
 
-// ForgetAndPrune applies every target's retention on a storage, then prunes.
+// ForgetAndPrune applies every target's retention on a storage, then prunes,
+// in each of its repositories.
 func ForgetAndPrune(ctx context.Context, c *cfg.Config, stName string, dryRun bool, logf Logf) error {
 	unlock, err := cfg.LockStorage(stName)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	repo, err := Open(ctx, c, stName)
+	repos, err := Repos(ctx, c, stName)
 	if err != nil {
 		return err
 	}
-	defer repo.Close()
+	defer func() {
+		for _, r := range repos {
+			r.Close()
+		}
+	}()
+	for _, r := range repos {
+		if len(repos) > 1 {
+			logf.log("%s repository", kindWord(r.Open))
+		}
+		if err := forgetAndPrune(ctx, c, stName, r.Repository, dryRun, logf); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func forgetAndPrune(ctx context.Context, c *cfg.Config, stName string, repo *repository.Repository, dryRun bool, logf Logf) error {
 	snaps, err := repo.Snapshots(ctx)
 	if err != nil {
 		return err
 	}
 	for _, setName := range c.SetNames() {
 		t := c.Sets[setName].Targets[stName]
-		if t == nil || t.Keep.IsZero() {
+		if t == nil || t.Keep.IsZero() || len(snaps.OfSet(setName)) == 0 {
 			continue
 		}
 		keep, remove := bak.ApplyPolicy(snaps.OfSet(setName), ExpirePolicy(t.Keep))
@@ -371,21 +400,36 @@ func ForgetAndPrune(ctx context.Context, c *cfg.Config, stName string, dryRun bo
 	return nil
 }
 
-// Verify checks a storage and records the outcome.
+// Verify checks a storage's repositories and records the outcome.
 func Verify(ctx context.Context, c *cfg.Config, stName string, opt checker.Options) (*checker.Result, error) {
-	repo, err := Open(ctx, c, stName)
+	repos, err := Repos(ctx, c, stName)
 	if err != nil {
 		return nil, err
 	}
-	defer repo.Close()
-	res, err := checker.Check(ctx, repo, opt)
-	if err != nil {
-		return res, err
+	defer func() {
+		for _, r := range repos {
+			r.Close()
+		}
+	}()
+	var all *checker.Result
+	for _, r := range repos {
+		res, err := checker.Check(ctx, r.Repository, opt)
+		if err != nil {
+			return res, err
+		}
+		if all == nil {
+			all = res
+		} else {
+			all.Merge(res)
+		}
+	}
+	if all == nil {
+		return nil, fmt.Errorf("%s holds no repository yet", stName)
 	}
 	_ = cfg.UpdateState(func(s *cfg.State) {
-		s.Verify[stName] = &cfg.VerifyState{At: time.Now(), OK: res.OK(), Summary: res.Summary()}
+		s.Verify[stName] = &cfg.VerifyState{At: time.Now(), OK: all.OK(), Summary: all.Summary()}
 	})
-	return res, nil
+	return all, nil
 }
 
 // Due lists the pairs whose schedule says they should run now.
@@ -439,6 +483,10 @@ func RunDue(ctx context.Context, c *cfg.Config, logf Logf) error {
 		logf.log("nothing due")
 	}
 	for _, p := range due {
+		if NeedsMigration(c, p.Set, st.Runs[p.Key()]) {
+			logf.log("%s → %s: now %s, waiting for bak migrate %s %s (or M in the dashboard)", p.Set, p.Storage, kindWord(c.Sets[p.Set].Open()), p.Set, p.Storage)
+			continue
+		}
 		if ok, why := Available(c, p.Storage); !ok {
 			logf.log("%s → %s: %s, will run when it is connected", p.Set, p.Storage, why)
 			continue

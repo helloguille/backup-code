@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -86,6 +87,45 @@ type Set struct {
 	// Policies overrides the global "policies" for this set.
 	Policies *bool              `json:"policies,omitempty"`
 	Targets  map[string]*Target `json:"targets"`
+	// Encryption "none" keeps the set in the storage's no-password
+	// repository (see OpenKey): anyone with the storage can read it, and on a
+	// disk bak also keeps a readable copy of the latest snapshot.
+	Encryption string `json:"encryption,omitempty"`
+}
+
+// Open reports whether the set is backed up without a password.
+func (s *Set) Open() bool { return s != nil && s.Encryption == "none" }
+
+// OpenKey is the published passphrase of the no-password repositories, so
+// they open with bak alone, also without this config.
+const OpenKey = "bak-open"
+
+// OpenVariant is where the no-password repository lives next to the
+// storage's password repository: the same place with "-open" appended.
+func (s *Storage) OpenVariant() *Storage {
+	o := *s
+	switch s.Type {
+	case "gcs", "s3":
+		p := strings.Trim(s.Prefix, "/")
+		if p == "" {
+			p = "bak"
+		}
+		o.Prefix = p + "-open"
+	default:
+		p := strings.TrimRight(s.Path, `/\`)
+		if p == "" {
+			p = "bak"
+		}
+		o.Path = p + "-open"
+	}
+	return &o
+}
+
+// LatestVariant is the folder of the readable copies, for local storages.
+func (s *Storage) LatestVariant() *Storage {
+	o := *s.OpenVariant()
+	o.Path = strings.TrimSuffix(o.Path, "-open") + "-latest"
+	return &o
 }
 
 // Target says how often a set goes to one storage and how much history stays.
@@ -156,12 +196,20 @@ func Path() string {
 func Load() (*Config, error) {
 	b, err := os.ReadFile(Path())
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("no config at %s: run `bak example > %s` and edit it, or ask the assistant", Path(), Path())
+		return nil, fmt.Errorf("no config at %s: run `bak config` to start from an example, or open bak and ask the assistant", Path())
 	}
 	if err != nil {
 		return nil, err
 	}
 	return Parse(b)
+}
+
+// ExtraTextError means text follows the config's closing brace, often a
+// brace too many before it.
+type ExtraTextError struct{ Offset int64 }
+
+func (e *ExtraTextError) Error() string {
+	return "text after the end of the config (a } too many before it?)"
 }
 
 // Parse decodes and validates config JSON (unknown fields are errors, so typos surface).
@@ -171,6 +219,9 @@ func Parse(b []byte) (*Config, error) {
 	var c Config
 	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
+	}
+	if _, err := dec.Token(); err != io.EOF { // one object, nothing after it
+		return nil, fmt.Errorf("config: %w", &ExtraTextError{Offset: dec.InputOffset()})
 	}
 	if err := c.Validate(); err != nil {
 		return nil, err
@@ -272,6 +323,9 @@ func (c *Config) Validate() error {
 		}
 		if len(set.Targets) == 0 {
 			errs = append(errs, fmt.Sprintf("set %q: no targets", name))
+		}
+		if set.Encryption != "" && set.Encryption != "none" {
+			errs = append(errs, fmt.Sprintf("set %q: encryption is \"none\" or left out (encrypted), not %q", name, set.Encryption))
 		}
 		for st, t := range set.Targets {
 			if _, ok := c.Storages[st]; !ok {
@@ -404,7 +458,7 @@ func ExpandHome(p string) string {
 	return p
 }
 
-// Example is a starter config written by `bak example`.
+// Example is the starter config `bak config` writes when there is none.
 const Example = `{
   "volumes": {
     "red": { "uuid": "51D49780-017D-4EBC-AB81-6002D8F6DAC0", "label": "RED" }

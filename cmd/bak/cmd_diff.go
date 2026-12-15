@@ -50,12 +50,7 @@ the storage, the set, then the snapshot to compare from and the one to compare t
 				}
 				storage = names[i]
 			}
-			repo, err := ops.Open(cmd.Context(), c, storage)
-			if err != nil {
-				return err
-			}
-			defer repo.Close()
-			snaps, err := repo.Snapshots(cmd.Context())
+			snaps, err := ops.Snapshots(cmd.Context(), c, storage)
 			if err != nil {
 				return err
 			}
@@ -75,6 +70,11 @@ the storage, the set, then the snapshot to compare from and the one to compare t
 					return err
 				}
 			}
+			repo, err := ops.OpenPair(cmd.Context(), c, storage, a, b)
+			if err != nil {
+				return err
+			}
+			defer repo.Close()
 			return printDiff(cmd.Context(), repo, a, b)
 		},
 	}
