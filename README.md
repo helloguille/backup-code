@@ -200,7 +200,6 @@ backup-code backup [set] [--to ssd]                    back up now
 backup-code backup --due                               whatever the schedule says is due
 backup-code preview projects                           what is included and left out, and why
 backup-code snapshots ssd                              list snapshots
-backup-code ls ssd latest --set projects               list the files of a snapshot
 backup-code diff                                       what changed between two snapshots
 backup-code restore ssd latest --set projects --target ~/restore
 backup-code check ssd [--read-data 10] [--compare 20]  verify

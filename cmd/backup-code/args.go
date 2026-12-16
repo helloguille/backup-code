@@ -74,8 +74,6 @@ func argHint(cmd *cobra.Command, name string, c *cfg.Config) string {
 		return list(c.StorageNames(), "none yet: add one with backup-code config, or register a disk with backup-code volume")
 	case "snapshot":
 		return "an ID from backup-code snapshots <storage>, or latest, latest~1 … with --set"
-	case "path":
-		return "a path inside the snapshot; backup-code ls <storage> <snapshot> lists them"
 	case "folder":
 		return "a folder, e.g. ~/code/shop; backup-code policy list shows the folders that have one"
 	case "mountpoint":
