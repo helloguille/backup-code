@@ -7,14 +7,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/helloguille/bak/internal/cfg"
+	"github.com/helloguille/backup-code/internal/cfg"
 )
 
 func TestUnencryptedSetAndMigration(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	t.Setenv("BAK_STATE", filepath.Join(dir, "state"))
-	t.Setenv("BAK_PASSWORD", "test-only-pw")
+	t.Setenv("BACKUP_CODE_STATE", filepath.Join(dir, "state"))
+	t.Setenv("BACKUP_CODE_PASSWORD", "test-only-pw")
 	src := filepath.Join(dir, "src")
 	write := func(rel, text string) {
 		p := filepath.Join(src, rel)

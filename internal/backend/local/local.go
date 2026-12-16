@@ -10,7 +10,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/helloguille/bak/internal/backend"
+	"github.com/helloguille/backup-code/internal/backend"
 )
 
 type Local struct{ root string }

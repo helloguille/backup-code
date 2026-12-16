@@ -4,12 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	gflock "github.com/gofrs/flock"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	gflock "github.com/gofrs/flock"
 
 	"github.com/zalando/go-keyring"
 )
@@ -28,7 +29,7 @@ type RunState struct {
 	Duration     string    `json:"duration,omitempty"`
 	// Open: the last backup went to the no-password repository. When the
 	// set's encryption changes, the snapshots are in the other one until
-	// they are migrated (bak migrate).
+	// they are migrated (backup-code migrate).
 	Open bool `json:"open,omitempty"`
 }
 
@@ -47,11 +48,11 @@ type State struct {
 
 // StateDir holds state, locks and logs.
 func StateDir() string {
-	if d := os.Getenv("BAK_STATE"); d != "" {
+	if d := Env("STATE"); d != "" {
 		return d
 	}
 	h, _ := os.UserHomeDir()
-	return filepath.Join(h, ".local", "state", "bak")
+	return filepath.Join(h, ".local", "state", Name)
 }
 
 func statePath() string { return filepath.Join(StateDir(), "state.json") }
@@ -116,14 +117,14 @@ func (s *State) Run(key string) *RunState {
 }
 
 // LockStorage takes an exclusive lock for writing to a storage from this
-// machine. It fails fast if another bak process holds it.
+// machine. It fails fast if another backup-code process holds it.
 func LockStorage(storage string) (func(), error) {
 	if err := os.MkdirAll(StateDir(), 0o700); err != nil {
 		return nil, err
 	}
 	unlock, err := flock(filepath.Join(StateDir(), "storage-"+storage+".lock"), false)
 	if err != nil {
-		return nil, fmt.Errorf("storage %q is busy (another bak run is using it)", storage)
+		return nil, fmt.Errorf("storage %q is busy (another backup-code run is using it)", storage)
 	}
 	return unlock, nil
 }
@@ -148,23 +149,29 @@ func flock(path string, wait bool) (func(), error) {
 	return func() { _ = l.Unlock() }, nil
 }
 
-const keyringService = "bak"
+const keyringService = Name
 
-// Password finds a storage's repository password: $BAK_PASSWORD_<NAME>,
-// $BAK_PASSWORD, then the macOS Keychain (service "bak", account = storage).
+// Password finds a storage's repository password: $BACKUP_CODE_PASSWORD_<NAME>,
+// $BACKUP_CODE_PASSWORD, then the macOS Keychain (service "backup-code", account = storage).
 func Password(storage string) (string, error) {
-	env := "BAK_PASSWORD_" + strings.ToUpper(strings.NewReplacer("-", "_", ".", "_").Replace(storage))
-	if v := os.Getenv(env); v != "" {
+	env := PasswordEnv(storage)
+	if v := Env(passwordKey(storage)); v != "" {
 		return v, nil
 	}
-	if v := os.Getenv("BAK_PASSWORD"); v != "" {
+	if v := Env("PASSWORD"); v != "" {
 		return v, nil
 	}
 	v, err := keyring.Get(keyringService, storage)
 	if err == nil && v != "" {
 		return v, nil
 	}
-	return "", fmt.Errorf("no password for storage %q: run `bak init %s` (or set %s)", storage, storage, env)
+	if v, err := keyring.Get(legacyName, storage); err == nil && v != "" { // kept under the old name: move it
+		if keyring.Set(keyringService, storage, v) == nil {
+			_ = keyring.Delete(legacyName, storage)
+		}
+		return v, nil
+	}
+	return "", fmt.Errorf("no password for storage %q: run `backup-code init %s` (or set %s)", storage, storage, env)
 }
 
 // HasPassword reports whether a password is stored without failing.
@@ -195,4 +202,41 @@ func StorePassword(storage, password string) error {
 	delete(hasCache, storage)
 	hasMu.Unlock()
 	return keyring.Set(keyringService, storage, password)
+}
+
+// PasswordEnv is the environment variable that can hold a storage's
+// password: BACKUP_CODE_PASSWORD_ and the name in capitals, other characters as _.
+func PasswordEnv(storage string) string { return "BACKUP_CODE_" + passwordKey(storage) }
+
+func passwordKey(storage string) string {
+	return "PASSWORD_" + strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' {
+			return r - 'a' + 'A'
+		}
+		if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '_'
+	}, storage)
+}
+
+// CopyPassword copies a storage's Keychain password to a new name; the
+// old entry stays until DropPassword. No entry (a password from the
+// environment, or an unencrypted storage) is not an error.
+func CopyPassword(from, to string) error {
+	v, err := keyring.Get(keyringService, from)
+	if err != nil || v == "" {
+		if v, err = keyring.Get(legacyName, from); err != nil || v == "" { // still under the old name
+			return nil
+		}
+	}
+	return StorePassword(to, v)
+}
+
+// DropPassword removes a storage's Keychain entry.
+func DropPassword(storage string) {
+	hasMu.Lock()
+	delete(hasCache, storage)
+	hasMu.Unlock()
+	_ = keyring.Delete(keyringService, storage)
 }

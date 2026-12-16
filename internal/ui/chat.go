@@ -10,9 +10,10 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/helloguille/bak/internal/assistant"
-	"github.com/helloguille/bak/internal/cfg"
-	"github.com/helloguille/bak/internal/ops"
+
+	"github.com/helloguille/backup-code/internal/assistant"
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/ops"
 )
 
 type chatEntry struct {
@@ -21,6 +22,7 @@ type chatEntry struct {
 	id     string // tool call id
 	result string // tool result summary ("" while running)
 	isErr  bool
+	kinds  map[string]string // what each `name` in it was when first shown
 }
 
 type chatView struct {
@@ -36,7 +38,6 @@ type chatView struct {
 	question *askState // an open ask_user checklist
 	w, h     int
 	cfg      *cfg.Config
-	cover    map[string]ops.Coverage
 	changed  bool // a change was approved during this answer
 	sentAt   time.Time
 	session  assistant.Usage // tokens since the conversation started
@@ -45,6 +46,8 @@ type chatView struct {
 	picker   *chatPicker     // saved conversations, open with ctrl+o
 	stopped  bool            // the user pressed esc
 	offered  map[string]bool // paths already put in a checklist
+	back     int             // ↑ pressed: how many sent messages back the input shows (0: what is typed)
+	draft    string          // what was typed before ↑
 }
 
 type (
@@ -65,7 +68,7 @@ type (
 func newChat(ctx context.Context) chatView {
 	in := textinput.New()
 	in.Prompt = "› "
-	in.Placeholder = "Ask about your backups"
+	in.Placeholder = askPlaceholder
 	in.CharLimit = 4000
 	v := chatView{ctx: ctx, input: in, vp: viewport.New(80, 20), offered: map[string]bool{}}
 	v.asst = assistant.New(assistant.Hooks{
@@ -89,10 +92,10 @@ func newChat(ctx context.Context) chatView {
 		"external drives and cloud accounts. Press Enter to start, or ask anything. Every change waits for your yes. " +
 		"Ctrl+L starts a new conversation, Ctrl+O opens an earlier one."}}
 	v.chatID, v.started = newChatID(), time.Now()
-	v.input.SetValue(startPrompt)
+	v.input.Placeholder = startPrompt
 	if saved := listChats(); len(saved) > 0 {
 		v.open(saved[0])
-		v.input.SetValue("")
+		v.input.Placeholder = askPlaceholder
 	}
 	return v
 }
@@ -135,7 +138,7 @@ func (v *chatView) update(m *model, msg tea.Msg) tea.Cmd {
 	case approvalMsg:
 		msg.note = textinput.New()
 		msg.note.Prompt = ""
-		msg.note.Placeholder = "and tell Claude what to do differently"
+		msg.note.Placeholder = "and tell backup-code what to do differently"
 		msg.note.CharLimit = 500
 		v.approval = &msg
 		v.render()
@@ -228,10 +231,15 @@ func (v *chatView) update(m *model, msg tea.Msg) tea.Cmd {
 		switch msg.String() {
 		case "enter":
 			text := strings.TrimSpace(v.input.Value())
+			if text == "" && v.input.Placeholder == startPrompt {
+				text = startPrompt
+			}
 			if text == "" || v.busy {
 				return nil
 			}
 			v.input.SetValue("")
+			v.input.Placeholder = askPlaceholder
+			v.back, v.draft = 0, ""
 			return v.send(m, text)
 		case "esc":
 			// A long paste can end in a stray escape byte; ignore esc right
@@ -248,7 +256,7 @@ func (v *chatView) update(m *model, msg tea.Msg) tea.Cmd {
 				v.session = assistant.Usage{}
 				v.chatID, v.started = newChatID(), time.Now()
 				v.offered = map[string]bool{}
-				v.input.SetValue(startPrompt)
+				v.input.Placeholder = startPrompt
 				v.render()
 			}
 			return nil
@@ -257,7 +265,10 @@ func (v *chatView) update(m *model, msg tea.Msg) tea.Cmd {
 				v.picker = newChatPicker(v.w)
 			}
 			return nil
-		case "pgup", "pgdown", "up", "down":
+		case "up", "down": // like a shell: earlier messages, to edit and send again
+			v.recall(msg.String() == "up")
+			return nil
+		case "pgup", "pgdown":
 			var c tea.Cmd
 			v.vp, c = v.vp.Update(msg)
 			return c
@@ -267,6 +278,34 @@ func (v *chatView) update(m *model, msg tea.Msg) tea.Cmd {
 		return c
 	}
 	return nil
+}
+
+// recall puts an earlier message of this conversation in the input: up
+// goes back one, down forward, and past the newest the draft comes back.
+func (v *chatView) recall(up bool) {
+	var sent []string
+	for _, e := range v.entries {
+		if e.who == "you" {
+			sent = append(sent, e.text)
+		}
+	}
+	switch {
+	case up && v.back < len(sent):
+		if v.back == 0 {
+			v.draft = v.input.Value()
+		}
+		v.back++
+	case !up && v.back > 0:
+		v.back--
+	default:
+		return
+	}
+	if v.back == 0 {
+		v.input.SetValue(v.draft)
+	} else {
+		v.input.SetValue(sent[len(sent)-v.back])
+	}
+	v.input.CursorEnd()
 }
 
 func (v *chatView) decide(d assistant.Decision) {
@@ -316,7 +355,10 @@ func (v *chatView) render() {
 			}
 			b.WriteString(strings.Join(band, "\n") + "\n\n")
 		case "claude":
-			b.WriteString(hang("● ", v.markup(e.text), sText) + "\n\n")
+			if e.kinds == nil {
+				v.entries[i].kinds = map[string]string{}
+			}
+			b.WriteString(hang("● ", v.markupAs(e.text, v.entries[i].kinds), sText) + "\n\n")
 		case "tool":
 			name, args, _ := strings.Cut(e.text, "(")
 			dot := sOK.Render("● ")
@@ -369,7 +411,6 @@ func (v *chatView) render() {
 		b.WriteString(q.view(v, width) + "\n")
 	}
 	v.vp.SetContent(b.String())
-	v.cover = nil // judged again next time: the config may change
 	v.vp.GotoBottom()
 }
 
@@ -402,13 +443,22 @@ func (v *chatView) view(m *model) string {
 }
 
 // markup renders the light Markdown Claude writes: **bold**, and `code`
-// spans without their backticks. A span naming a path or pattern is
-// coloured by what a backup does with it: green backed up, red left out.
-func (v *chatView) markup(text string) string {
+// spans without their backticks, each drawn as what it names right now.
+func (v *chatView) markup(text string) string { return v.markupAs(text, map[string]string{}) }
+
+// markupAs is markup with the names judged earlier: a span missing from
+// kinds is judged now and kept there, so an answer keeps the labels it
+// had when it was given (a storage OFFLINE then stays OFFLINE in it).
+func (v *chatView) markupAs(text string, kinds map[string]string) string {
 	var b strings.Builder
 	for i, part := range strings.Split(text, "`") {
 		if i%2 == 1 {
-			b.WriteString(v.codeSpan(part))
+			k, ok := kinds[part]
+			if !ok {
+				k = v.spanKind(part)
+				kinds[part] = k
+			}
+			b.WriteString(spanStyle(part, k))
 			continue
 		}
 		for j, seg := range strings.Split(part, "**") {
@@ -422,19 +472,39 @@ func (v *chatView) markup(text string) string {
 	return b.String()
 }
 
-func (v *chatView) codeSpan(s string) string {
-	if v.cover == nil {
-		v.cover = map[string]ops.Coverage{}
+// spanKind says what a name in backticks is: a set, a storage (offline or
+// not), or a path a backup includes or leaves out.
+func (v *chatView) spanKind(s string) string {
+	switch {
+	case v.cfg != nil && v.cfg.Sets[s] != nil:
+		return "set"
+	case v.cfg != nil && v.cfg.Storages[s] != nil:
+		if ok, _ := ops.Available(v.cfg, s); !ok {
+			return "offline"
+		}
+		return "storage"
 	}
-	c, ok := v.cover[s]
-	if !ok {
-		c = ops.Classify(v.cfg, s)
-		v.cover[s] = c
-	}
-	switch c {
+	switch ops.Classify(v.cfg, s) {
 	case ops.Included:
-		return sOK.Render(s)
+		return "included"
 	case ops.Excluded:
+		return "excluded"
+	}
+	return ""
+}
+
+// spanStyle draws a name as Overview, Disks and Snapshots do.
+func spanStyle(s, kind string) string {
+	switch kind {
+	case "set":
+		return sKey.Render(s)
+	case "offline":
+		return offlineBadge() + " " + sBold.Render(s)
+	case "storage":
+		return sBold.Render(s)
+	case "included":
+		return sOK.Render(s)
+	case "excluded":
 		return sFail.Render(s)
 	}
 	return sCode.Render(s)
@@ -445,6 +515,14 @@ func (v *chatView) save() {
 	if len(v.entries) <= 1 {
 		return
 	}
+	for i, e := range v.entries { // names not shown yet are judged now, so the file keeps them
+		if e.who == "claude" {
+			if e.kinds == nil {
+				v.entries[i].kinds = map[string]string{}
+			}
+			v.markupAs(e.text, v.entries[i].kinds)
+		}
+	}
 	c := &savedChat{ID: v.chatID, Started: v.started, Updated: time.Now(), Usage: v.session, Messages: v.asst.History()}
 	for _, e := range v.entries[1:] {
 		if e.who == "resumed" { // screen-only marker
@@ -453,7 +531,7 @@ func (v *chatView) save() {
 		if c.Title == "" && e.who == "you" {
 			c.Title = e.text
 		}
-		c.Entries = append(c.Entries, savedEntry{Who: e.who, Text: e.text, ID: e.id, Result: e.result, IsErr: e.isErr})
+		c.Entries = append(c.Entries, savedEntry{Who: e.who, Text: e.text, ID: e.id, Result: e.result, IsErr: e.isErr, Kinds: e.kinds})
 	}
 	if err := saveChat(c); err != nil {
 		v.entries = append(v.entries, chatEntry{who: "error", text: "could not save this conversation: " + err.Error()})
@@ -466,14 +544,18 @@ func (v *chatView) open(c *savedChat) {
 	v.asst.Restore(c.Messages)
 	v.entries = v.entries[:1]
 	for _, e := range c.Entries {
-		v.entries = append(v.entries, chatEntry{who: e.Who, text: e.Text, id: e.ID, result: e.Result, isErr: e.IsErr})
+		v.entries = append(v.entries, chatEntry{who: e.Who, text: e.Text, id: e.ID, result: e.Result, isErr: e.IsErr, kinds: e.Kinds})
 	}
 	v.entries = append(v.entries, chatEntry{who: "resumed", text: "continuing the conversation from " + c.Updated.Local().Format("Mon 2 Jan 15:04") + ". Ctrl+L starts a new one"})
 	v.chatID, v.started, v.session = c.ID, c.Started, c.Usage
 }
 
-// startPrompt opens every new conversation, ready to send with Enter.
-const startPrompt = "Help me back up the information accessible from this system: hard disks and cloud accounts"
+// startPrompt is the placeholder of every new conversation: Enter on an
+// empty input sends it, and typing replaces it.
+const (
+	startPrompt    = "Help me back up the information accessible from this system: hard disks and cloud accounts"
+	askPlaceholder = "Ask about your backups"
+)
 
 // send puts the user's message in the chat and asks the assistant.
 func (v *chatView) send(m *model, text string) tea.Cmd {
@@ -496,7 +578,7 @@ func (v *chatView) send(m *model, text string) tea.Cmd {
 //
 //	Do you want to save this change to config.json?
 //	› 1. Yes
-//	  2. No, and tell Claude what to do differently
+//	  2. No, and tell backup-code what to do differently
 func (a *approvalMsg) view(width int) string {
 	body := sBold.Render(a.Title)
 	if a.Detail != "" {
@@ -517,7 +599,7 @@ func (a *approvalMsg) view(width int) string {
 	if a.cursor == 1 {
 		body += sAccent.Render("› 2. ") + "No, " + a.note.View()
 	} else {
-		body += row(1, "No, and tell Claude what to do differently") + sDim.Render(" (esc)")
+		body += row(1, "No, and tell backup-code what to do differently") + sDim.Render(" (esc)")
 	}
 	return sApprove.Width(width).Render(body)
 }

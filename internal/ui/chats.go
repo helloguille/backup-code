@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/helloguille/bak/internal/assistant"
-	"github.com/helloguille/bak/internal/cfg"
+	"github.com/helloguille/backup-code/internal/assistant"
+	"github.com/helloguille/backup-code/internal/cfg"
 )
 
 // savedChat is one assistant conversation on disk, in
@@ -31,6 +31,9 @@ type savedEntry struct {
 	ID     string `json:"id,omitempty"`
 	Result string `json:"result,omitempty"`
 	IsErr  bool   `json:"is_err,omitempty"`
+	// Kinds keeps what each `name` was when the answer was shown (set,
+	// storage, offline, included, excluded), so it reads the same later.
+	Kinds map[string]string `json:"kinds,omitempty"`
 }
 
 func chatsDir() string { return filepath.Join(cfg.StateDir(), "chats") }

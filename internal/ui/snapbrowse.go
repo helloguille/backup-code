@@ -16,11 +16,12 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/dustin/go-humanize"
 
-	"github.com/helloguille/bak/internal/bak"
-	"github.com/helloguille/bak/internal/ops"
-	"github.com/helloguille/bak/internal/repository"
-	"github.com/helloguille/bak/internal/restorer"
-	"github.com/helloguille/bak/internal/sys"
+	"github.com/helloguille/backup-code/internal/bak"
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/ops"
+	"github.com/helloguille/backup-code/internal/repository"
+	"github.com/helloguille/backup-code/internal/restorer"
+	"github.com/helloguille/backup-code/internal/sys"
 )
 
 // The snapshot browser: walk the folders of one snapshot like a file
@@ -88,7 +89,7 @@ func (b *snapBrowser) sizeFolders(ctx context.Context, d *browseDir) tea.Cmd {
 }
 
 type browseDir struct {
-	path    string // inside the snapshot, slash form: /Users/me/webapps
+	path    string // inside the snapshot, slash form: /Users/me/code
 	entries []browseEntry
 	cursor  int
 }
@@ -410,7 +411,7 @@ func (b *snapBrowser) update(m *model, k string) (tea.Cmd, bool) {
 				dl = home
 			}
 			b.restore = &restoreMenu{entry: e, path: path.Join(d.path, e.node.Name),
-				newDir: filepath.Join(dl, fmt.Sprintf("bak-restore-%s-%s", b.sn.Set, b.snOf(e).Time.Local().Format("20060102-1504")))}
+				newDir: filepath.Join(dl, fmt.Sprintf(cfg.Name+"-restore-%s-%s", b.sn.Set, b.snOf(e).Time.Local().Format("20060102-1504")))}
 			return b.planRestore(m.ctx, b.restore), false
 		}
 	}
@@ -427,7 +428,7 @@ func (b *snapBrowser) restoreWhole(m *model) tea.Cmd {
 	tree := b.sn.Tree
 	b.restore = &restoreMenu{whole: true, path: "/",
 		entry:  browseEntry{node: &bak.Node{Type: bak.NodeDir, Subtree: &tree}},
-		newDir: filepath.Join(dl, fmt.Sprintf("bak-restore-%s-%s", b.sn.Set, b.sn.Time.Local().Format("20060102-1504")))}
+		newDir: filepath.Join(dl, fmt.Sprintf(cfg.Name+"-restore-%s-%s", b.sn.Set, b.sn.Time.Local().Format("20060102-1504")))}
 	return b.planRestore(m.ctx, b.restore)
 }
 

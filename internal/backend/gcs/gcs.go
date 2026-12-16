@@ -13,9 +13,10 @@ import (
 	"strings"
 
 	"cloud.google.com/go/storage"
-	"github.com/helloguille/bak/internal/backend"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
+
+	"github.com/helloguille/backup-code/internal/backend"
 )
 
 type GCS struct {

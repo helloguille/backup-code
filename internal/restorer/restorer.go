@@ -11,9 +11,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/helloguille/bak/internal/bak"
-	"github.com/helloguille/bak/internal/repository"
 	"golang.org/x/sync/errgroup"
+
+	"github.com/helloguille/backup-code/internal/bak"
+	"github.com/helloguille/backup-code/internal/repository"
 )
 
 // Stats counts what was restored.
@@ -22,7 +23,7 @@ type Stats struct {
 }
 
 // Restore writes the snapshot below target, keeping full paths: restoring
-// /Users/me/webapps/pms to /tmp/r creates /tmp/r/Users/me/webapps/pms.
+// /Users/me/code/shop to /tmp/r creates /tmp/r/Users/me/code/shop.
 // include limits it to one absolute path (and everything below it).
 func Restore(ctx context.Context, repo *repository.Repository, sn *bak.Snapshot, target, include string, st *Stats) error {
 	include = strings.TrimRight(include, "/")

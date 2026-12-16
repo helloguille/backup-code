@@ -8,7 +8,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/helloguille/bak/internal/assistant"
+	"github.com/helloguille/backup-code/internal/assistant"
 )
 
 func approvalChat(t *testing.T) (*chatView, chan assistant.Decision) {

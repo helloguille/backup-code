@@ -7,8 +7,8 @@ import (
 	"context"
 	"sort"
 
-	"github.com/helloguille/bak/internal/bak"
-	"github.com/helloguille/bak/internal/repository"
+	"github.com/helloguille/backup-code/internal/bak"
+	"github.com/helloguille/backup-code/internal/repository"
 )
 
 // Kind of change.

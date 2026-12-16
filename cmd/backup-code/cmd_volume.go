@@ -7,36 +7,38 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/helloguille/bak/internal/cfg"
-	"github.com/helloguille/bak/internal/ops"
-	"github.com/helloguille/bak/internal/ui"
-	"github.com/helloguille/bak/internal/volume"
 	"github.com/spf13/cobra"
+
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/ops"
+	"github.com/helloguille/backup-code/internal/ui"
+	"github.com/helloguille/backup-code/internal/volume"
 )
 
 func init() {
 	vol := &cobra.Command{
 		Use:   "volume",
 		Short: "Register disks by identity, like Docker volumes",
-		Long: `A volume is a disk registered under a name. bak remembers its UUID and finds
+		Long: `A volume is a disk registered under a name. backup-code remembers its UUID and finds
 it wherever the system mounts it; a different disk with the same name is never
 used by mistake. Storages then point at the volume:
 
-  bak volume add red /Volumes/RED       (macOS; /media/me/RED on Linux, E:\ on Windows)
+  backup-code volume add red /Volumes/RED       (macOS; /media/me/RED on Linux, E:\ on Windows)
     → "volumes":  { "red": { "uuid": "…", "label": "RED" } }
-      "storages": { "red": { "type": "local", "volume": "red", "path": "bak" } }
+      "storages": { "red": { "type": "local", "volume": "red", "path": "backup-code" } }
 
 The volume and the storage on it share one name.
 
 While a disk is unplugged, scheduled backups to it wait instead of failing.
 
-Run "bak volume" alone to detect mounted disks and register them interactively.`,
-		RunE: func(cmd *cobra.Command, _ []string) error { return ui.RunVolumeWizard(cmd.Context()) },
+Run "backup-code volume" alone to open the dashboard's Disks tab: plug a disk in
+and it appears there, ready to register.`,
+		RunE: func(cmd *cobra.Command, _ []string) error { return ui.RunDisks(cmd.Context()) },
 	}
 	detect := &cobra.Command{
 		Use:   "detect",
-		Short: "Detect mounted disks and register them interactively",
-		RunE:  func(cmd *cobra.Command, _ []string) error { return ui.RunVolumeWizard(cmd.Context()) },
+		Short: "Open the Disks tab: detect mounted disks and register them",
+		RunE:  func(cmd *cobra.Command, _ []string) error { return ui.RunDisks(cmd.Context()) },
 	}
 
 	var path string
@@ -55,7 +57,7 @@ Run "bak volume" alone to detect mounted disks and register them interactively.`
 			if len(args) == 1 {
 				fmt.Println("Which disk? Mounted external disks:")
 				printCandidates(c)
-				fmt.Printf("\nthen: bak volume add %s <mount point from the list>\n", name)
+				fmt.Printf("\nthen: backup-code volume add %s <mount point from the list>\n", name)
 				return nil
 			}
 			if _, ok := c.Volumes[name]; ok {
@@ -84,7 +86,7 @@ Run "bak volume" alone to detect mounted disks and register them interactively.`
 				if err := cfg.Save(c); err != nil {
 					return err
 				}
-				fmt.Printf("registered %q: %s as backup media; bak will never back it up or suggest it\n", name, in.Name)
+				fmt.Printf("registered %q: %s as backup media; backup-code will never back it up or suggest it\n", name, in.Name)
 				return nil
 			}
 			if _, ok := c.Storages[name]; ok {
@@ -98,11 +100,11 @@ Run "bak volume" alone to detect mounted disks and register them interactively.`
 				return err
 			}
 			fmt.Printf("registered %q: %s (%s, %s, %s free), uuid %s\n", name, in.Name, in.FS, ops.HumanBytes(in.Size), ops.HumanBytes(in.Free), in.UUID)
-			fmt.Printf("backups go to %s/%s\nnext: bak init %s, then add %q to a set's targets\n", in.Mount, path, name, name)
+			fmt.Printf("backups go to %s/%s\nnext: backup-code init %s, then add %q to a set's targets\n", in.Mount, path, name, name)
 			return nil
 		},
 	}
-	add.Flags().StringVar(&path, "path", "bak", "folder on the disk for the backups")
+	add.Flags().StringVar(&path, "path", cfg.Name, "folder on the disk for the backups")
 	add.Flags().BoolVar(&media, "media", false, "the disk already holds backups or archives: remember it, never back it up")
 	add.Flags().StringVar(&note, "note", "", "what is on the disk, for you and the assistant")
 
@@ -118,7 +120,7 @@ Run "bak volume" alone to detect mounted disks and register them interactively.`
 			fmt.Fprintln(w, "NAME\tLABEL\tSTATUS\tFREE\tSTORAGES")
 			for _, n := range c.VolumeNames() {
 				v := c.Volumes[n]
-				status, free := "not connected", ""
+				status, free := "OFFLINE", ""
 				if in, ok := volume.Find(v.UUID); ok {
 					status, free = "at "+in.Mount, ops.HumanBytes(in.Free)+" of "+ops.HumanBytes(in.Size)
 				}

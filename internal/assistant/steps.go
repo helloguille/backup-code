@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// callArgs renders a tool's input compactly: set: projects, path: ~/webapps.
+// callArgs renders a tool's input compactly: set: projects, path: ~/code.
 // Whole documents (a config, a policy) are shown as {…}.
 func callArgs(raw json.RawMessage) string {
 	var m map[string]any

@@ -7,7 +7,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/helloguille/bak/internal/assistant"
+	"github.com/helloguille/backup-code/internal/assistant"
 )
 
 func keys(a *askState, ks ...string) (askReply, bool) {

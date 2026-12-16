@@ -6,10 +6,11 @@ import (
 	"path"
 	"text/tabwriter"
 
-	"github.com/helloguille/bak/internal/archiver"
-	"github.com/helloguille/bak/internal/bak"
-	"github.com/helloguille/bak/internal/ops"
 	"github.com/spf13/cobra"
+
+	"github.com/helloguille/backup-code/internal/archiver"
+	"github.com/helloguille/backup-code/internal/bak"
+	"github.com/helloguille/backup-code/internal/ops"
 )
 
 func init() {

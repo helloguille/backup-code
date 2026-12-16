@@ -5,7 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/helloguille/bak/internal/ops"
+	"github.com/helloguille/backup-code/internal/ops"
 )
 
 func init() {
@@ -14,7 +14,7 @@ func init() {
 		Short: "Rewrite the readable manifest (manifest.json) on storages",
 		Long: `Every backup and prune rewrites manifest.json at the top
 of the storage: a plain list of snapshots with dates, sets, folders, file
-counts and sizes, readable without bak or the password. The files
+counts and sizes, readable without backup-code or the password. The files
 themselves stay encrypted.
 
 Turn it off with "manifest": false in the config, for all storages or for

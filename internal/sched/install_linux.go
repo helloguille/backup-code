@@ -5,12 +5,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+
+	"github.com/helloguille/backup-code/internal/cfg"
 )
 
 // A systemd user timer: runs while the user is logged in (or always, with
 // "loginctl enable-linger"), and Persistent catches up after sleep.
 const unitService = `[Unit]
-Description=bak: run due backups
+Description=backup-code: run due backups
 
 [Service]
 Type=oneshot
@@ -20,7 +22,7 @@ IOSchedulingClass=idle
 `
 
 const unitTimer = `[Unit]
-Description=bak: check hourly for due backups
+Description=backup-code: check hourly for due backups
 
 [Timer]
 OnBootSec=5min
@@ -44,25 +46,34 @@ func Install(bin string) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "bak.service"), []byte(fmt.Sprintf(unitService, bin)), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, cfg.Name+".service"), []byte(fmt.Sprintf(unitService, bin)), 0o644); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "bak.timer"), []byte(unitTimer), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, cfg.Name+".timer"), []byte(unitTimer), 0o644); err != nil {
 		return "", err
 	}
 	if err := systemctl("daemon-reload"); err != nil {
 		return "", err
 	}
-	if err := systemctl("enable", "--now", "bak.timer"); err != nil {
+	if err := systemctl("enable", "--now", cfg.Name+".timer"); err != nil {
 		return "", err
 	}
-	return "installed systemd user timer bak.timer (hourly)\nlog: journalctl --user -u bak\n" +
+	return "installed systemd user timer " + cfg.Name + ".timer (hourly)\nlog: journalctl --user -u " + cfg.Name + "\n" +
 		"to run while logged out too: loginctl enable-linger $USER", nil
 }
 
-func Uninstall() error {
-	_ = systemctl("disable", "--now", "bak.timer")
-	for _, f := range []string{"bak.timer", "bak.service"} {
+func Uninstall() error { return uninstallUnits(cfg.Name) }
+
+func uninstallLegacy() error { return uninstallUnits("bak") }
+
+func legacyInstalled() bool {
+	_, err := os.Stat(filepath.Join(UnitDir(), "bak.timer"))
+	return err == nil
+}
+
+func uninstallUnits(name string) error {
+	_ = systemctl("disable", "--now", name+".timer")
+	for _, f := range []string{name + ".timer", name + ".service"} {
 		if err := os.Remove(filepath.Join(UnitDir(), f)); err != nil && !os.IsNotExist(err) {
 			return err
 		}

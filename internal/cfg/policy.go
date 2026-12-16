@@ -11,7 +11,8 @@ import (
 	"strings"
 
 	"github.com/dustin/go-humanize"
-	"github.com/helloguille/bak/internal/filter"
+
+	"github.com/helloguille/backup-code/internal/filter"
 )
 
 // PolicyFile is the name of the per-directory policy file.
@@ -123,7 +124,7 @@ func (p *Policy) Summary() string {
 	return strings.Join(parts, " | ")
 }
 
-// PolicyTemplate is what `bak policy new` writes.
+// PolicyTemplate is what `backup-code policy new` writes.
 const PolicyTemplate = `{
   "exclude": ["cache/", "*.log"],
   "skip_storages": [],

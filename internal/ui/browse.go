@@ -11,10 +11,10 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/dustin/go-humanize"
 
-	"github.com/helloguille/bak/internal/archiver"
-	"github.com/helloguille/bak/internal/cfg"
-	"github.com/helloguille/bak/internal/filter"
-	"github.com/helloguille/bak/internal/ops"
+	"github.com/helloguille/backup-code/internal/archiver"
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/filter"
+	"github.com/helloguille/backup-code/internal/ops"
 )
 
 // A path report: everything about one folder of a set, as a backup sees it.

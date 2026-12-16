@@ -6,12 +6,12 @@ import (
 	"sort"
 	"time"
 
-	"github.com/helloguille/bak/internal/backend"
-	"github.com/helloguille/bak/internal/cfg"
-	"github.com/helloguille/bak/internal/repository"
+	"github.com/helloguille/backup-code/internal/backend"
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/repository"
 )
 
-// The manifest is the one part of a storage anyone can read without bak or
+// The manifest is the one part of a storage anyone can read without backup-code or
 // the password: which snapshots exist, when they were made, and which
 // folders they hold. The data itself stays encrypted.
 const ManifestJSON = "manifest.json"
@@ -60,7 +60,7 @@ func WriteManifest(ctx context.Context, c *cfg.Config, stName string, repo *repo
 	}
 	snaps.SortNewestFirst()
 	m := manifest{Storage: stName, Written: time.Now(),
-		Note: "Written by bak. Only this list is readable; the backed-up files are encrypted. Restore them with bak and the storage password."}
+		Note: "Written by backup-code. Only this list is readable; the backed-up files are encrypted. Restore them with backup-code and the storage password."}
 	for _, sn := range snaps {
 		ms := manifestSnapshot{ID: sn.ID().Str(), Time: sn.Time, Set: sn.Set, Host: sn.Hostname}
 		if s := sn.Summary; s != nil {
@@ -92,7 +92,7 @@ func manifestFor(ctx context.Context, c *cfg.Config, stName string) error {
 	return WriteManifest(ctx, c, stName, repo)
 }
 
-// RefreshManifest rewrites the manifest of one storage (bak manifest).
+// RefreshManifest rewrites the manifest of one storage (backup-code manifest).
 func RefreshManifest(ctx context.Context, c *cfg.Config, stName string) error {
 	unlock, err := cfg.LockStorage(stName)
 	if err != nil {

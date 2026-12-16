@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"sort"
 
-	"github.com/helloguille/bak/internal/cfg"
-	"github.com/helloguille/bak/internal/filter"
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/filter"
 )
 
 // PolicyEntry is a .backup.json found below a set's include paths.

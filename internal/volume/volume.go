@@ -32,7 +32,7 @@ var cache struct {
 }
 
 // ErrNotConnected means a registered disk is not mounted right now.
-var ErrNotConnected = errors.New("disk not connected")
+var ErrNotConnected = errors.New("not plugged in")
 
 // Mounted lists the volumes under /Volumes (cached for a few seconds, since
 // the dashboard asks on every refresh).

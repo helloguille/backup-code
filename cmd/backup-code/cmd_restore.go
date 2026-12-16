@@ -2,14 +2,16 @@ package main
 
 import (
 	"fmt"
-	"github.com/helloguille/bak/internal/bak"
 	"os"
 	"path/filepath"
 
-	"github.com/helloguille/bak/internal/checker"
-	"github.com/helloguille/bak/internal/ops"
-	"github.com/helloguille/bak/internal/restorer"
+	"github.com/helloguille/backup-code/internal/bak"
+
 	"github.com/spf13/cobra"
+
+	"github.com/helloguille/backup-code/internal/checker"
+	"github.com/helloguille/backup-code/internal/ops"
+	"github.com/helloguille/backup-code/internal/restorer"
 )
 
 func init() {
@@ -18,11 +20,11 @@ func init() {
 		Use:   "restore <storage> <snapshot>",
 		Short: "Restore a snapshot (or one path of it) into a folder",
 		Long: `Restore a snapshot into --target, keeping full paths: restoring
-/Users/me/webapps/pms to ~/restore gives ~/restore/Users/me/webapps/pms.
+/Users/me/code/shop to ~/restore gives ~/restore/Users/me/code/shop.
 It never writes over the original location unless --target is /.
 
-  bak restore ssd latest --set projects --target ~/restore
-  bak restore ssd 3fa2c1d0 --include ~/webapps/pms/config --target ~/restore`,
+  backup-code restore ssd latest --set projects --target ~/restore
+  backup-code restore ssd 3fa2c1d0 --include ~/code/shop/config --target ~/restore`,
 		Args: needArgs(2, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if target == "" {
@@ -66,9 +68,9 @@ It never writes over the original location unless --target is /.
   --compare    restore N random unchanged files per set in memory and compare
                them byte for byte with the files on disk
 
-  bak check ssd                          structure only (fast)
-  bak check ssd --read-data 100          everything (slow on cloud storage)
-  bak check gbucket --read-data 5 --compare 20`,
+  backup-code check ssd                          structure only (fast)
+  backup-code check ssd --read-data 100          everything (slow on cloud storage)
+  backup-code check gbucket --read-data 5 --compare 20`,
 		Args: needArgs(1, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := loadConfig()

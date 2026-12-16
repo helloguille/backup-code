@@ -14,12 +14,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/helloguille/bak/internal/backend"
-	"github.com/helloguille/bak/internal/bak"
-	"github.com/helloguille/bak/internal/crypto"
 	"github.com/klauspost/compress/zstd"
 	"github.com/restic/chunker"
 	"golang.org/x/sync/errgroup"
+
+	"github.com/helloguille/backup-code/internal/backend"
+	"github.com/helloguille/backup-code/internal/bak"
+	"github.com/helloguille/backup-code/internal/crypto"
 )
 
 // Config is the repository's own config file (encrypted).
@@ -111,8 +112,8 @@ func (r *Repository) AddKey(ctx context.Context, password string) error {
 	return r.be.Save(ctx, backend.Handle{Type: backend.KeyFile, Name: bak.Hash(data).String()}, data)
 }
 
-// ErrNotRepository means the place holds no bak repository yet.
-var ErrNotRepository = errors.New("not a bak repository (run `bak init`)")
+// ErrNotRepository means the place holds no backup-code repository yet.
+var ErrNotRepository = errors.New("not a backup-code repository (run `backup-code init`)")
 
 // Open unlocks an existing repository.
 func Open(ctx context.Context, be backend.Backend, password string, parallel int) (*Repository, error) {

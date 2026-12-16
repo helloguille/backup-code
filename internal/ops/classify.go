@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/helloguille/bak/internal/archiver"
-	"github.com/helloguille/bak/internal/cfg"
+	"github.com/helloguille/backup-code/internal/archiver"
+	"github.com/helloguille/backup-code/internal/cfg"
 )
 
 // Coverage says whether a path or pattern ends up in backups.
@@ -22,7 +22,7 @@ const (
 // Classify decides what a path or pattern mentioned in text refers to:
 // an exclude pattern from the config, or a real path judged by the same
 // rules and .backup.json policies a backup applies. Relative paths are tried
-// against each include folder and its parent ("pms/vendor" under ~/webapps).
+// against each include folder and its parent ("shop/vendor" under ~/code).
 func Classify(c *cfg.Config, s string) Coverage {
 	s = strings.TrimSpace(s)
 	if c == nil || s == "" || strings.ContainsAny(s, " \t\n") {
@@ -44,7 +44,7 @@ func Classify(c *cfg.Config, s string) Coverage {
 		for _, set := range c.Sets {
 			for _, root := range Includes(set) {
 				candidates = append(candidates, filepath.Join(root, s), filepath.Join(filepath.Dir(root), s))
-				// "backend/log" said about one project inside ~/webapps
+				// "backend/log" said about one project inside ~/code
 				if subs, err := os.ReadDir(root); err == nil {
 					for _, d := range subs {
 						if d.IsDir() {

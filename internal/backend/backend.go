@@ -16,7 +16,6 @@ package backend
 import (
 	"context"
 	"errors"
-	"fmt"
 	"path"
 )
 
@@ -88,8 +87,4 @@ type Backend interface {
 	List(ctx context.Context, t FileType, fn func(name string, size int64) error) error
 	// Close releases connections.
 	Close() error
-}
-
-func notFound(h Handle, err error) error {
-	return fmt.Errorf("%s: %w (%v)", h, ErrNotFound, err)
 }

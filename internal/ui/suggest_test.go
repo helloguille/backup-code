@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/helloguille/bak/internal/cfg"
+	"github.com/helloguille/backup-code/internal/cfg"
 )
 
 // The answer from the screenshot: only folders that exist, that no set
@@ -21,7 +21,7 @@ func TestSuggestionsFromAnswer(t *testing.T) {
 	v := &chatView{cfg: c, offered: map[string]bool{}}
 	text := "Here's the checklist.\n\nAlready in a set, not yet backed up:\n\n" +
 		"- [ ] `~/workspace`, `~/Documents`, `~/Desktop` (set `workspace`, about 1018 MiB)\n" +
-		"- [ ] `~/webapps` (set `projects`, 16.0 GiB before excludes)\n\n" +
+		"- [ ] `~/code` (set `projects`, 16.0 GiB before excludes)\n\n" +
 		"Not in any set yet, and worth adding:\n\n" +
 		"- [ ] `~/Pictures/Photos Library.photoslibrary` (5.7 GiB), unless iCloud Photos keeps full copies\n" +
 		"- [ ] `~/Downloads` (1.3 GiB), for contracts, invoices and similar files\n" +
@@ -30,7 +30,7 @@ func TestSuggestionsFromAnswer(t *testing.T) {
 		"Skip these, since they can be reinstalled:\n\n" +
 		"- Dependencies and toolchains: `~/.nvm`, `~/.cargo`, `~/.gem`\n" +
 		"- Caches and app data: `~/.cache`, `~/Library/Caches`\n\n" +
-		"Steps:\n\n- [ ] Run `bak init ssd` in a terminal\n"
+		"Steps:\n\n- [ ] Run `backup-code init ssd` in a terminal\n"
 	for _, o := range v.suggestions(text) {
 		fmt.Printf("%-45s %s\n", o.Label, o.Detail)
 	}

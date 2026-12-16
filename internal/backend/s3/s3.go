@@ -13,9 +13,10 @@ import (
 	"path"
 	"strings"
 
-	"github.com/helloguille/bak/internal/backend"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
+
+	"github.com/helloguille/backup-code/internal/backend"
 )
 
 type Options struct {

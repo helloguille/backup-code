@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/helloguille/bak/internal/archiver"
-	"github.com/helloguille/bak/internal/cfg"
-	"github.com/helloguille/bak/internal/filter"
+	"github.com/helloguille/backup-code/internal/archiver"
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/filter"
 )
 
 // RulesAt gives the rules a backup of set uses when it reaches path, so a

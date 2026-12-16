@@ -1,4 +1,4 @@
-// Package sched tells whether bak's hourly job (the part that runs backups
+// Package sched tells whether backup-code's hourly job (the part that runs backups
 // when the dashboard is closed) is installed, and when it last ran.
 package sched
 
@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/helloguille/bak/internal/cfg"
+	"github.com/helloguille/backup-code/internal/cfg"
 )
 
 // Status of the hourly job.
@@ -15,7 +15,7 @@ type Status struct {
 	Installed bool      `json:"installed"`
 	Loaded    bool      `json:"loaded"`               // the system scheduler has it active
 	Where     string    `json:"where,omitempty"`      // what is installed: a launchd agent, a systemd timer, a task
-	LastCheck time.Time `json:"last_check,omitempty"` // when `bak backup --due` last ran
+	LastCheck time.Time `json:"last_check,omitempty"` // when `backup-code backup --due` last ran
 	since     time.Time // when it was installed: the hourly rhythm starts there
 }
 
@@ -46,7 +46,7 @@ func Get() Status {
 }
 
 // Expected is when a backup due at due will actually start: the first
-// hourly check at or after it. Every scheduler bak installs runs the check
+// hourly check at or after it. Every scheduler backup-code installs runs the check
 // an hour after the previous one. ok is false when nothing runs on its own.
 func (s Status) Expected(due, now time.Time) (time.Time, bool) {
 	if !s.Installed || !s.Loaded {
@@ -69,4 +69,17 @@ func (s Status) Expected(due, now time.Time) (time.Time, bool) {
 		at = at.Add(time.Hour)
 	}
 	return at, true
+}
+
+// MoveLegacy replaces the hourly job installed under the old name (bak)
+// with one under the new name that runs bin.
+func MoveLegacy(bin string) error {
+	if !legacyInstalled() {
+		return nil
+	}
+	if err := uninstallLegacy(); err != nil {
+		return err
+	}
+	_, err := Install(bin)
+	return err
 }

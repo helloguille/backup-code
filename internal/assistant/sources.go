@@ -11,12 +11,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/helloguille/bak/internal/cfg"
-	"github.com/helloguille/bak/internal/ops"
-	"github.com/helloguille/bak/internal/volume"
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/ops"
+	"github.com/helloguille/backup-code/internal/volume"
 )
 
-// source is a place holding the user's information, and how bak covers it.
+// source is a place holding the user's information, and how backup-code covers it.
 type source struct {
 	Kind     string `json:"kind"` // home_folder, cloud, external_disk
 	Name     string `json:"name"`
@@ -31,7 +31,7 @@ type source struct {
 }
 
 // findSources lists home folders, cloud accounts synced to this Mac and
-// external disks, each with what bak does with it today.
+// external disks, each with what backup-code does with it today.
 func findSources(ctx context.Context, c *cfg.Config) []source {
 	home, _ := os.UserHomeDir()
 	var out []source
@@ -84,7 +84,7 @@ func findSources(ctx context.Context, c *cfg.Config) []source {
 			case v.BackupMedia:
 				s.Coverage = "backup media (" + n + "): holds backups or archives, never a source"
 			default:
-				s.Coverage = "bak storage (" + n + "): where backups go"
+				s.Coverage = "backup-code storage (" + n + "): where backups go"
 			}
 			s.Note = v.Note
 		}

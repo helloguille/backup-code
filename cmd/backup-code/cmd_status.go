@@ -4,14 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/helloguille/bak/internal/sys"
 	"os"
 	"path/filepath"
 	"time"
 
-	"github.com/helloguille/bak/internal/cfg"
-	"github.com/helloguille/bak/internal/ops"
+	"github.com/helloguille/backup-code/internal/sys"
+
 	"github.com/spf13/cobra"
+
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/ops"
 )
 
 func init() {

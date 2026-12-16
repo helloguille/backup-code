@@ -2,20 +2,22 @@ package ui
 
 import (
 	"fmt"
-	"github.com/helloguille/bak/internal/sched"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/helloguille/backup-code/internal/sched"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	ltable "github.com/charmbracelet/lipgloss/table"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/dustin/go-humanize"
-	"github.com/helloguille/bak/internal/assistant"
-	"github.com/helloguille/bak/internal/cfg"
-	"github.com/helloguille/bak/internal/ops"
+
+	"github.com/helloguille/backup-code/internal/assistant"
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/ops"
 )
 
 type statusView struct {
@@ -93,18 +95,17 @@ func (v *statusView) update(m *model, msg tea.Msg) tea.Cmd {
 	case "B": // every set to every storage it can reach now
 		var skipped []string
 		for _, r := range rows {
-			ok, _ := ops.Available(m.cfg, r.Storage)
-			if !ok || !ops.Initialised(m.cfg, r.Set, r.Storage) || ops.NeedsMigration(m.cfg, r.Set, r.Run) {
+			if !r.State.CanBackUp() {
 				skipped = append(skipped, r.Set+" → "+r.Storage)
 				continue
 			}
 			m.enqueue(assistant.Job{Kind: "backup", Set: r.Set, Storage: r.Storage})
 		}
 		if len(skipped) > 0 {
-			m.flash = "not now (storage not reachable or not set up): " + strings.Join(skipped, ", ")
+			m.flash = "not now (OFFLINE, SETUP or MIGRATE): " + strings.Join(skipped, " | ")
 		}
 	case "M":
-		if ops.NeedsMigration(m.cfg, r.Set, r.Run) {
+		if r.State == ops.StateMigrate {
 			m.enqueue(assistant.Job{Kind: "migrate", Set: r.Set, Storage: r.Storage})
 		} else {
 			m.flash = r.Set + " → " + r.Storage + ": nothing to migrate"
@@ -153,7 +154,7 @@ func (v *statusView) view(m *model) string {
 			name += " → " + r.Storage
 		}
 		text := " " + name + strings.Repeat(" ", max(inner-2-len([]rune(name)), 1))
-		bad := r.Health == healthFail || r.Health == healthWarn // red: something needs a look
+		bad := r.State.NeedsLook() // red: something needs a look
 		var line string
 		switch {
 		case i == v.cursor && !v.inSet:
@@ -205,22 +206,6 @@ func (v *statusView) view(m *model) string {
 	return b.String()
 }
 
-// scanCells gives the SIZE and FILES cells of a set from its latest scan.
-func (m *model) scanCells(set string) (string, string) {
-	s := m.scans[set]
-	switch {
-	case s == nil || (s.running && s.at.IsZero()):
-		return "scanning…", ""
-	case s.at.IsZero():
-		return "?", ""
-	}
-	size, files := ops.HumanBytes(s.bytes), humanize.Comma(s.files)
-	if s.truncated {
-		size = "≥" + size
-	}
-	return size, files
-}
-
 func (v *statusView) detailView(m *model, r Row, width int) string {
 	var lines []string
 	add := func(k, val string) { lines = append(lines, sDim.Render(cell(k, 14))+val) }
@@ -236,7 +221,7 @@ func (v *statusView) detailView(m *model, r Row, width int) string {
 		head += "   " + m.spin.View() + sDim.Render(" scanning again…")
 	}
 	lines = append(lines, head)
-	if why != "" && !strings.Contains(label, "OFFLINE") { // what the label means; OFFLINE says it already
+	if why != "" && r.State != ops.StateOffline { // what the label means; OFFLINE says it already
 		lines = append(lines, why)
 	}
 	lines = append(lines, "")
@@ -416,47 +401,6 @@ func (v *statusView) detailView(m *model, r Row, width int) string {
 	return sBox.Width(width + 4).Render(strings.Join(lines, "\n"))
 }
 
-func describeStorage(c *cfg.Config, s *cfg.Storage) string {
-	switch s.Type {
-	case "local":
-		if s.Volume != "" {
-			where := "not connected"
-			if p, err := ops.LocalPath(c, s); err == nil {
-				where = p
-			}
-			return fmt.Sprintf("disk %s (%s), %s", s.Volume, c.Volumes[s.Volume].Label, where)
-		}
-		return "local " + s.Path
-	case "sftp":
-		return "sftp " + s.Host + ":" + s.Path
-	case "gcs":
-		return "gs://" + s.Bucket + "/" + s.Prefix
-	case "s3":
-		return "s3 " + s.Endpoint + "/" + s.Bucket + "/" + s.Prefix
-	}
-	return s.Type
-}
-
-// originLabel says where an exclude rule was written, in words:
-// the global config, the set's config, or a folder's .backup.json.
-func originLabel(origin, setName string, set *cfg.Set) string {
-	switch origin {
-	case "global":
-		return sDim.Render("global")
-	case "set":
-		return sDim.Render(setName + " set")
-	case "":
-		return sDim.Render("-")
-	}
-	short := tilde(origin)
-	for _, root := range ops.Includes(set) { // "airlineceo/.backup.json" under ~/webapps
-		if rel, ok := strings.CutPrefix(origin, root+string(filepath.Separator)); ok {
-			short = rel
-		}
-	}
-	return sDim.Render(short)
-}
-
 // listTable renders a borderless Lip Gloss table whose first column holds
 // labels (dim), second column paths (pathStyle) and third onwards values.
 // Columns have fixed widths (labels 14, paths pathW, SIZE 12, FILES 10), so
@@ -544,8 +488,11 @@ var (
 // badge draws a short status word on a coloured background.
 // offlineLabel is how a storage that cannot be reached is named everywhere.
 func offlineLabel(storage string) string {
-	return badge("OFFLINE", cGrey) + " " + sDim.Render("storage ") + sBold.Render(storage)
+	return offlineBadge() + " " + sDim.Render("storage ") + sBold.Render(storage)
 }
+
+// offlineBadge marks a storage or disk that cannot be reached now.
+func offlineBadge() string { return badge("OFFLINE", cGrey) }
 
 func badge(word string, bg lipgloss.TerminalColor) string {
 	return lipgloss.NewStyle().Bold(true).Padding(0, 1).
@@ -554,8 +501,8 @@ func badge(word string, bg lipgloss.TerminalColor) string {
 
 var cGrey = lipgloss.AdaptiveColor{Light: "#9A9AB0", Dark: "#6E6E86"}
 
-// statusBadge gives the STATUS cell of a row: a coloured word (OK, DUE,
-// WARN, FAILED, RUNNING, QUEUED, NEVER RUN, OFFLINE) and the detail after it.
+// statusBadge gives the STATUS cell of a row: RUNNING or QUEUED while a
+// job has it, else its state (ops.Judge), and the detail after it.
 func (m *model) statusBadge(r Row) (string, string) {
 	j := assistant.Job{Kind: "backup", Set: r.Set, Storage: r.Storage}
 	if m.job != nil && m.job.job == j {
@@ -566,30 +513,16 @@ func (m *model) statusBadge(r Row) (string, string) {
 			return badge("QUEUED", cAccent), "waits for the current job"
 		}
 	}
-	detail := r.Status
-	if r.Run != nil && !r.Run.LastSuccess.IsZero() {
-		detail = "" // sizes and times have their own columns
-		if r.Run.Warnings > 0 {
-			detail = fmt.Sprintf("%d files could not be read", r.Run.Warnings)
-		}
+	colour := map[ops.State]lipgloss.TerminalColor{
+		ops.StateMigrate: cFail, ops.StateFailed: cFail, ops.StateSetup: cFail,
+		ops.StateOffline: cGrey, ops.StateNever: cGrey,
+		ops.StateWarn: cWarn, ops.StateDue: cWarn, ops.StateOK: cOK,
+	}[r.State]
+	why := r.Why
+	if r.State == ops.StateNever {
+		why = sDim.Render("press b to back up now")
 	}
-	switch {
-	case strings.HasPrefix(r.Status, "MIGRATE "):
-		return badge("MIGRATE", cFail), strings.TrimPrefix(r.Status, "MIGRATE ")
-	case strings.HasPrefix(r.Status, "FAILED "):
-		return badge("FAILED", cFail), strings.TrimPrefix(r.Status, "FAILED ")
-	case r.Health == healthFail:
-		return badge("SETUP", cFail), r.Status
-	case !strings.HasPrefix(r.Status, "ok") && r.Status != "not run yet" && r.Health == healthNever:
-		return badge("OFFLINE", cGrey), r.Status // waiting for a disk, folder not found
-	case r.Health == healthNever:
-		return badge("NEVER RUN", cGrey), sDim.Render("press b to back up now")
-	case r.Health == healthWarn:
-		return badge("WARN", cWarn), detail
-	case r.Health == healthDue:
-		return badge("DUE", cWarn), detail
-	}
-	return badge("OK", cOK), detail
+	return badge(string(r.State), colour), why
 }
 
 // indent prefixes every line of s.
@@ -693,27 +626,8 @@ func installAuto() tea.Cmd {
 		if _, err := sched.Install(bin); err != nil {
 			return autoMsg{err: err}
 		}
-		return autoMsg{text: "automatic backups are on: bak checks every hour what is due"}
+		return autoMsg{text: "automatic backups are on: backup-code checks every hour what is due"}
 	}
-}
-
-// expectedNext is when the hourly job will actually start the pair's next
-// backup: the first check after it is due. Without the job, the due time.
-func (m *model) expectedNext(r Row) string {
-	sch, err := cfg.ParseSchedule(r.Pair.Target.Schedule)
-	if err != nil || sch.Manual() {
-		return r.Next
-	}
-	var last time.Time
-	if r.Run != nil {
-		last = r.Run.LastSuccess
-	}
-	now := time.Now()
-	at, ok := m.auto.Expected(sch.Next(last), now)
-	if !ok {
-		return r.Next
-	}
-	return "in " + Until(now, at)
 }
 
 // dueText: "now" when overdue, else "in 3h".

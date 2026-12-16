@@ -11,10 +11,11 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/helloguille/bak/internal/cfg"
+
+	"github.com/helloguille/backup-code/internal/cfg"
 )
 
-// The journal is bak's own log, the same on every system: one line per event
+// The journal is backup-code's own log, the same on every system: one line per event
 // from the hourly job, the command line and the dashboard, in
 // <state dir>/bak.log. The dashboard's Log tab reads it.
 
@@ -23,7 +24,7 @@ const journalMax = 4 << 20 // past this the file starts over, keeping one old co
 var journalMu sync.Mutex
 
 // JournalPath is where the journal is written.
-func JournalPath() string { return filepath.Join(cfg.StateDir(), "bak.log") }
+func JournalPath() string { return filepath.Join(cfg.StateDir(), cfg.Name+".log") }
 
 // Journal appends a line; source says who did it: "auto", "cli" or "dashboard".
 // Errors are ignored: a log must never stop a backup.
@@ -91,7 +92,7 @@ func ReadJournal(n int) ([]JournalEntry, error) {
 	return all, sc.Err()
 }
 
-// SeedJournal adds, once, what bak's state already records
+// SeedJournal adds, once, what backup-code's state already records
 // (each set's last backup and last error, each storage's last check), so
 // the Log tab has a history from the first day it is shown.
 func SeedJournal(st *cfg.State) {

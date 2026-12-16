@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/helloguille/bak/internal/filter"
+	"github.com/helloguille/backup-code/internal/filter"
 )
 
 // ScanResult describes what a backup would include, without reading files.

@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/helloguille/bak/internal/sched"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -15,18 +14,20 @@ import (
 	"strings"
 	"time"
 
-	"github.com/helloguille/bak/internal/archiver"
-	"github.com/helloguille/bak/internal/backend"
-	"github.com/helloguille/bak/internal/backend/gcs"
-	"github.com/helloguille/bak/internal/backend/local"
-	"github.com/helloguille/bak/internal/backend/s3"
-	"github.com/helloguille/bak/internal/backend/sftp"
-	"github.com/helloguille/bak/internal/bak"
-	"github.com/helloguille/bak/internal/cfg"
-	"github.com/helloguille/bak/internal/checker"
-	"github.com/helloguille/bak/internal/filter"
-	"github.com/helloguille/bak/internal/repository"
-	"github.com/helloguille/bak/internal/volume"
+	"github.com/helloguille/backup-code/internal/sched"
+
+	"github.com/helloguille/backup-code/internal/archiver"
+	"github.com/helloguille/backup-code/internal/backend"
+	"github.com/helloguille/backup-code/internal/backend/gcs"
+	"github.com/helloguille/backup-code/internal/backend/local"
+	"github.com/helloguille/backup-code/internal/backend/s3"
+	"github.com/helloguille/backup-code/internal/backend/sftp"
+	"github.com/helloguille/backup-code/internal/bak"
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/checker"
+	"github.com/helloguille/backup-code/internal/filter"
+	"github.com/helloguille/backup-code/internal/repository"
+	"github.com/helloguille/backup-code/internal/volume"
 )
 
 // Logf receives progress lines.
@@ -47,18 +48,18 @@ func LocalPath(c *cfg.Config, st *cfg.Storage) (string, error) {
 	}
 	v := c.Volumes[st.Volume]
 	if v == nil {
-		return "", fmt.Errorf("volume %q is not registered", st.Volume)
+		return "", fmt.Errorf("disk %q is not registered", st.Volume)
 	}
 	in, ok := volume.Find(v.UUID)
 	if !ok {
-		return "", fmt.Errorf("volume %s (%s): %w", st.Volume, v.Label, volume.ErrNotConnected)
+		return "", fmt.Errorf("disk %s %w", v.Label, volume.ErrNotConnected)
 	}
 	if !in.Writable {
-		return "", fmt.Errorf("volume %s is mounted read-only at %s", st.Volume, in.Mount)
+		return "", fmt.Errorf("disk %s is mounted read-only at %s", v.Label, in.Mount)
 	}
 	p := st.Path
 	if p == "" {
-		p = "bak"
+		p = cfg.Name
 	}
 	return filepath.Join(in.Mount, p), nil
 }
@@ -70,16 +71,20 @@ func Available(c *cfg.Config, name string) (bool, string) {
 	if !ok {
 		return false, "unknown storage"
 	}
+	offline := func(why string) (bool, string) { return false, "OFFLINE storage " + name + " (" + why + ")" }
 	if st.Type == "local" && st.Volume != "" {
 		if _, err := LocalPath(c, st); err != nil {
-			return false, "OFFLINE storage " + name + " (disk " + c.Volumes[st.Volume].Label + " not connected)"
+			if v := c.Volumes[st.Volume]; v != nil && v.Label == name {
+				return offline("its disk is " + volume.ErrNotConnected.Error()) // one name: no need to say it twice
+			}
+			return offline(err.Error())
 		}
 	}
 	if st.Type == "local" && st.Volume == "" {
-		// bak init creates the folder itself, but not the disk it is on
+		// backup-code init creates the folder itself, but not the disk it is on
 		parent := filepath.Dir(cfg.ExpandHome(st.Path))
 		if _, err := os.Stat(parent); err != nil {
-			return false, "OFFLINE storage " + name + " (" + parent + " not found: wrong path or disk not connected)"
+			return offline(parent + " not found: a wrong path, or its disk is " + volume.ErrNotConnected.Error())
 		}
 	}
 	return true, ""
@@ -233,7 +238,7 @@ func Backup(ctx context.Context, c *cfg.Config, setName, stName string, prog *ar
 	}
 	defer unlock()
 	if state, _ := cfg.LoadState(); state != nil && NeedsMigration(c, setName, state.Runs[key]) {
-		return nil, fmt.Errorf("%s changed to %s: its snapshots on %s are still %s. Run `bak migrate %s %s` (or press M) first",
+		return nil, fmt.Errorf("%s changed to %s: its snapshots on %s are still %s. Run `backup-code migrate %s %s` (or press M) first",
 			setName, kindWord(set.Open()), stName, kindWord(!set.Open()), setName, stName)
 	}
 	logf.log("opening %s", stName)
@@ -484,7 +489,7 @@ func RunDue(ctx context.Context, c *cfg.Config, logf Logf) error {
 	}
 	for _, p := range due {
 		if NeedsMigration(c, p.Set, st.Runs[p.Key()]) {
-			logf.log("%s → %s: now %s, waiting for bak migrate %s %s (or M in the dashboard)", p.Set, p.Storage, kindWord(c.Sets[p.Set].Open()), p.Set, p.Storage)
+			logf.log("%s → %s: now %s, waiting for backup-code migrate %s %s (or M in the dashboard)", p.Set, p.Storage, kindWord(c.Sets[p.Set].Open()), p.Set, p.Storage)
 			continue
 		}
 		if ok, why := Available(c, p.Storage); !ok {

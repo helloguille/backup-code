@@ -20,9 +20,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/helloguille/bak/internal/backend"
-	"github.com/helloguille/bak/internal/bak"
-	"github.com/helloguille/bak/internal/repository"
+	"github.com/helloguille/backup-code/internal/backend"
+	"github.com/helloguille/backup-code/internal/bak"
+	"github.com/helloguille/backup-code/internal/repository"
 )
 
 // Options choose how deep to check.

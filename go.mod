@@ -1,4 +1,4 @@
-module github.com/helloguille/bak
+module github.com/helloguille/backup-code
 
 go 1.26.0
 

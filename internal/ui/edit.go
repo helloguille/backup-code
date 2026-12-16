@@ -6,8 +6,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/helloguille/bak/internal/cfg"
-	"github.com/helloguille/bak/internal/sys"
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/sys"
 )
 
 // editedMsg reports that the editor closed on a .backup.json.

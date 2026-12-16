@@ -4,20 +4,22 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/helloguille/bak/internal/sched"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/helloguille/backup-code/internal/sched"
+
 	"github.com/anthropics/anthropic-sdk-go/v2"
-	"github.com/helloguille/bak/internal/bak"
-	"github.com/helloguille/bak/internal/cfg"
-	"github.com/helloguille/bak/internal/diff"
-	"github.com/helloguille/bak/internal/ops"
-	"github.com/helloguille/bak/internal/volume"
 	"github.com/pmezard/go-difflib/difflib"
+
+	"github.com/helloguille/backup-code/internal/bak"
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/diff"
+	"github.com/helloguille/backup-code/internal/ops"
+	"github.com/helloguille/backup-code/internal/volume"
 )
 
 type tool struct {
@@ -27,7 +29,7 @@ type tool struct {
 }
 
 var tools = []tool{
-	{"get_config", "Read bak's config file (storages, sets, excludes, schedules, retention). Returns the JSON, or says there is none yet.", nil, nil},
+	{"get_config", "Read backup-code's config file (storages, sets, excludes, schedules, retention). Returns the JSON, or says there is none yet.", nil, nil},
 	{"update_config", "Propose a new complete config. The user sees a diff and approves or declines; it is validated first.",
 		map[string]any{
 			"config":  map[string]any{"type": "object", "description": "The complete new config"},
@@ -125,6 +127,8 @@ func (a *Assistant) runTool(ctx context.Context, c *cfg.Config, name string, raw
 	switch name {
 	case "get_config":
 		b, rerr := os.ReadFile(cfg.Path())
+		text := string(b)
+		a.read = &text // update_config builds on exactly this
 		if rerr != nil {
 			return fmt.Sprintf("no config yet (it would live at %s). Example:\n%s", cfg.Path(), cfg.Example), false
 		}
@@ -211,6 +215,10 @@ func (a *Assistant) updateConfig(raw json.RawMessage, summary string) (string, b
 	}
 	newText, _ := next.Marshal()
 	oldText, _ := os.ReadFile(cfg.Path())
+	if a.read == nil || *a.read != string(oldText) { // never from an older copy: it would undo what changed since
+		a.read = nil
+		return "the config file changed since you last read it (renamed in the dashboard, edited in Plan, or not read yet in this conversation). Call get_config, then propose the change again from what it returns", true
+	}
 	d := unified(string(oldText), string(newText), "config.json")
 	if d == "" {
 		return "no change", false
@@ -222,7 +230,10 @@ func (a *Assistant) updateConfig(raw json.RawMessage, summary string) (string, b
 	if err := cfg.Save(next); err != nil {
 		return err.Error(), true
 	}
-	return "Saved. Note: new storages still need `bak init <storage>` in a terminal.", false
+	saved, _ := os.ReadFile(cfg.Path())
+	text := string(saved)
+	a.read = &text
+	return "Saved. Note: new storages still need `backup-code init <storage>` in a terminal.", false
 }
 
 func (a *Assistant) writePolicy(dir string, raw json.RawMessage, del bool, summary string) (string, bool) {
@@ -265,7 +276,7 @@ func (a *Assistant) writePolicy(dir string, raw json.RawMessage, del bool, summa
 
 func (a *Assistant) startJob(c *cfg.Config, j Job) (string, bool) {
 	if a.hooks.StartJob == nil {
-		return "jobs can only be started from the dashboard (run `bak`); tell the user the command instead", true
+		return "jobs can only be started from the dashboard (run `backup-code`); tell the user the command instead", true
 	}
 	if _, ok := c.Storages[j.Storage]; !ok {
 		return "no storage " + j.Storage, true
@@ -302,18 +313,17 @@ func unified(a, b, name string) string {
 
 type statusRow struct {
 	Set, Storage, Schedule, Keep string
-	LastSuccess, LastError       string `json:",omitempty"`
-	NextRun                      string // when the schedule makes it due
-	ExpectedStart                string `json:",omitempty"` // when the hourly job will actually start it
-	Files                        int64  `json:",omitempty"`
-	Size                         string `json:",omitempty"`
-	Uploaded                     string `json:",omitempty"`
-	Warnings                     int    `json:",omitempty"`
-	Initialised                  bool
-	Unavailable                  string `json:",omitempty"` // why the storage cannot be reached
-	Unencrypted                  bool   `json:",omitempty"`
-	ReadableCopy                 string `json:",omitempty"` // the latest snapshot as plain files
-	NeedsMigration               string `json:",omitempty"`
+	State                        ops.State // the badge the dashboard shows: say it in these words
+	Why                          string    `json:",omitempty"` // what the badge means
+	LastSuccess, LastError       string    `json:",omitempty"`
+	NextRun                      string    // when the schedule makes it due
+	ExpectedStart                string    `json:",omitempty"` // when the hourly job will actually start it
+	Files                        int64     `json:",omitempty"`
+	Size                         string    `json:",omitempty"`
+	Uploaded                     string    `json:",omitempty"`
+	Warnings                     int       `json:",omitempty"`
+	Unencrypted                  bool      `json:",omitempty"`
+	ReadableCopy                 string    `json:",omitempty"` // the latest snapshot as plain files
 }
 
 // status is the get_status tool: every set → storage, plus checks.
@@ -341,17 +351,15 @@ func statusRows(c *cfg.Config) ([]statusRow, error) {
 	auto := sched.Get()
 	var rows []row
 	for _, p := range c.Pairs() {
-		r := row{Set: p.Set, Storage: p.Storage, Schedule: p.Target.Schedule, Keep: p.Target.Keep.String(), Initialised: ops.Initialised(c, p.Set, p.Storage)}
-		if ok, why := ops.Available(c, p.Storage); !ok {
-			r.Unavailable = why
+		r := row{Set: p.Set, Storage: p.Storage, Schedule: p.Target.Schedule, Keep: p.Target.Keep.String()}
+		r.State, r.Why = ops.Judge(c, st.Runs[p.Key()], p, now)
+		if r.State == ops.StateMigrate {
+			r.Why += ": the user runs backup-code migrate " + p.Set + " " + p.Storage + " (or M in Overview)"
 		}
 		if r.Unencrypted = c.Sets[p.Set].Open(); r.Unencrypted {
 			if dir, err := ops.LatestDir(c, p.Storage, p.Set); err == nil {
 				r.ReadableCopy = dir
 			}
-		}
-		if ops.NeedsMigration(c, p.Set, st.Runs[p.Key()]) {
-			r.NeedsMigration = "encryption changed; backups wait until the user runs bak migrate " + p.Set + " " + p.Storage + " (or M in Overview)"
 		}
 		sch, _ := cfg.ParseSchedule(p.Target.Schedule)
 		var last time.Time
@@ -377,7 +385,7 @@ func statusRows(c *cfg.Config) ([]statusRow, error) {
 		if !sch.Manual() {
 			if at, ok := auto.Expected(next, now); ok {
 				r.ExpectedStart = at.Local().Format("Mon 2006-01-02 15:04") + " (first hourly check after it is due"
-				if r.Unavailable != "" {
+				if r.State == ops.StateOffline {
 					r.ExpectedStart += "; only if the storage is reachable then"
 				} else if c.Storages[p.Storage] != nil && c.Storages[p.Storage].Volume != "" {
 					r.ExpectedStart += "; only if the disk is connected then, otherwise at the first check after it is"

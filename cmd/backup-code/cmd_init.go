@@ -8,10 +8,11 @@ import (
 	"os"
 	"strings"
 
-	"github.com/helloguille/bak/internal/cfg"
-	"github.com/helloguille/bak/internal/ops"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
+
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/ops"
 )
 
 func init() {
@@ -21,7 +22,7 @@ func init() {
 		Short: "Create the encrypted repository on a storage",
 		Long: `Create the repository on a storage defined in the config. The password is
 stored in the system keyring: the macOS Keychain, Windows Credential Manager,
-or the Secret Service on Linux (service "bak", account = storage name).
+or the Secret Service on Linux (service "backup-code", account = storage name).
 
 Keep a copy of the password somewhere safe, such as a password manager:
 without it the backups cannot be decrypted by anyone, including you.`,
@@ -36,10 +37,10 @@ without it the backups cannot be decrypted by anyone, including you.`,
 					args[0], cfg.Path(), strings.Join(c.StorageNames(), ", "))
 			}
 			var pw string
-			fromEnv := os.Getenv("BAK_PASSWORD") != ""
+			fromEnv := cfg.Env("PASSWORD") != ""
 			switch {
 			case fromEnv:
-				pw = os.Getenv("BAK_PASSWORD")
+				pw = cfg.Env("PASSWORD")
 			case generate:
 				b := make([]byte, 24)
 				_, _ = rand.Read(b)
@@ -55,11 +56,11 @@ without it the backups cannot be decrypted by anyone, including you.`,
 			}
 			fmt.Printf("created repository at %s\n", loc)
 			if fromEnv {
-				fmt.Println("password taken from BAK_PASSWORD; not saved to the Keychain")
+				fmt.Println("password taken from BACKUP_CODE_PASSWORD; not saved to the Keychain")
 			} else if err := cfg.StorePassword(args[0], pw); err != nil {
 				fmt.Printf("WARNING: could not save the password to the Keychain: %v\n", err)
 			} else {
-				fmt.Printf("password saved to the Keychain (service bak, account %s)\n", args[0])
+				fmt.Printf("password saved to the Keychain (service backup-code, account %s)\n", args[0])
 			}
 			if generate {
 				fmt.Printf("\n  password: %s\n\nSave it in your password manager now; it is shown only once.\n", pw)
@@ -73,7 +74,7 @@ without it the backups cannot be decrypted by anyone, including you.`,
 
 func askPassword() (string, error) {
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		return "", errors.New("no terminal to ask for a password: use --generate or set BAK_PASSWORD")
+		return "", errors.New("no terminal to ask for a password: use --generate or set BACKUP_CODE_PASSWORD")
 	}
 	fmt.Print("new repository password: ")
 	a, err := term.ReadPassword(int(os.Stdin.Fd()))

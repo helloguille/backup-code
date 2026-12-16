@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/helloguille/bak/internal/cfg"
+	"github.com/helloguille/backup-code/internal/cfg"
 )
 
 // TestTools runs each tool locally (no API calls): reads work, and changes
@@ -19,8 +19,8 @@ func TestTools(t *testing.T) {
 	_ = os.MkdirAll(filepath.Join(src, "cache"), 0o755)
 	_ = os.WriteFile(filepath.Join(src, "a.txt"), []byte("hello"), 0o644)
 	_ = os.WriteFile(filepath.Join(src, "cache", "big"), make([]byte, 4096), 0o644)
-	t.Setenv("BAK_CONFIG", filepath.Join(dir, "config.json"))
-	t.Setenv("BAK_STATE", filepath.Join(dir, "state"))
+	t.Setenv("BACKUP_CODE_CONFIG", filepath.Join(dir, "config.json"))
+	t.Setenv("BACKUP_CODE_STATE", filepath.Join(dir, "state"))
 
 	approve := false
 	var shown string
@@ -35,6 +35,10 @@ func TestTools(t *testing.T) {
 		"sets": map[string]any{"p": map[string]any{"include": []string{src},
 			"targets": map[string]any{"ssd": map[string]any{"schedule": "daily", "keep": 3}}}},
 	}
+	if out, _ := run(nil, "update_config", map[string]any{"config": conf, "summary": "unread"}); !strings.Contains(out, "get_config") {
+		t.Fatalf("a change without reading the config first should be refused: %s", out)
+	}
+	run(nil, "get_config", nil)
 	if out, _ := run(nil, "update_config", map[string]any{"config": conf, "summary": "first config"}); !strings.Contains(out, "declined") {
 		t.Fatalf("declined change should say so: %s", out)
 	}

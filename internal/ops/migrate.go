@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/helloguille/bak/internal/bak"
-	"github.com/helloguille/bak/internal/cfg"
-	"github.com/helloguille/bak/internal/repository"
+	"github.com/helloguille/backup-code/internal/bak"
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/repository"
 )
 
 // MigrateResult reports a migration of one set on one storage.
@@ -119,7 +119,7 @@ func Migrate(ctx context.Context, c *cfg.Config, set, stName string, logf Logf) 
 	_ = cfg.UpdateState(func(st *cfg.State) {
 		r := st.Run(key)
 		r.Open = toOpen
-		if strings.Contains(r.LastError, "bak migrate") { // the backups refused while it waited
+		if strings.Contains(r.LastError, " migrate ") { // the backups refused while it waited
 			r.LastError, r.LastErrorAt = "", time.Time{}
 		}
 	})

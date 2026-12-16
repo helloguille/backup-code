@@ -8,9 +8,10 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/helloguille/bak/internal/bak"
-	"github.com/helloguille/bak/internal/diff"
-	"github.com/helloguille/bak/internal/ops"
+
+	"github.com/helloguille/backup-code/internal/bak"
+	"github.com/helloguille/backup-code/internal/diff"
+	"github.com/helloguille/backup-code/internal/ops"
 )
 
 type snapsView struct {

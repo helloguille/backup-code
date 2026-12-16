@@ -17,11 +17,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/helloguille/bak/internal/backend"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/crypto/ssh/knownhosts"
+
+	"github.com/helloguille/backup-code/internal/backend"
 )
 
 type SFTP struct {

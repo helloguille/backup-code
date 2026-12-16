@@ -7,10 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/helloguille/bak/internal/archiver"
-	"github.com/helloguille/bak/internal/cfg"
-	"github.com/helloguille/bak/internal/ops"
 	"github.com/spf13/cobra"
+
+	"github.com/helloguille/backup-code/internal/archiver"
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/ops"
 )
 
 func init() {
@@ -21,9 +22,9 @@ func init() {
 		Short: "Back up sets now (all of their targets, or --to one storage)",
 		Long: `Back up the named sets, or every set when none is named.
 
-  bak backup                    every set to every target
-  bak backup projects --to ssd  one set to one storage
-  bak backup --due              only what the schedules say is due, then the
+  backup-code backup                    every set to every target
+  backup-code backup projects --to ssd  one set to one storage
+  backup-code backup --due              only what the schedules say is due, then the
                                 monthly check; this is what the scheduler runs`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := loadConfig()

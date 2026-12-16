@@ -7,14 +7,14 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/helloguille/bak/internal/sched"
+	"github.com/helloguille/backup-code/internal/sched"
 )
 
 func init() {
 	schedule := &cobra.Command{
 		Use:   "schedule",
 		Short: "Run due backups automatically (hourly check)",
-		Long: `Installs a job that runs "bak backup --due" every hour, using the system's
+		Long: `Installs a job that runs "backup-code backup --due" every hour, using the system's
 own scheduler: a launchd agent on macOS, a systemd user timer on Linux, Task
 Scheduler on Windows. Each set → storage pair runs when its schedule says
 so; missed runs (the computer was asleep, a disk was not connected) run at

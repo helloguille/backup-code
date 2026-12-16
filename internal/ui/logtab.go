@@ -7,10 +7,11 @@ import (
 
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/helloguille/bak/internal/ops"
+
+	"github.com/helloguille/backup-code/internal/ops"
 )
 
-// logView is the Log tab: bak's journal, newest at the bottom, from the
+// logView is the Log tab: backup-code's journal, newest at the bottom, from the
 // hourly job ("auto"), the command line ("cli") and this dashboard.
 type logView struct {
 	vp       viewport.Model
@@ -28,7 +29,7 @@ func (l *logView) load(m *model) {
 		l.ready = true
 	}
 	l.vp.Width, l.vp.Height = m.w-2, h
-	ops.SeedJournal(m.state) // the first time: the history bak already records
+	ops.SeedJournal(m.state) // the first time: the history backup-code already records
 	entries, err := ops.ReadJournal(2000)
 	l.err, l.dirty = err, false
 	var b strings.Builder
@@ -89,7 +90,7 @@ func (l *logView) view(m *model) string {
 		l.load(m)
 	}
 	var b strings.Builder
-	b.WriteString("\n " + sDim.Render("everything bak did here: the hourly job (auto), commands (cli), this dashboard, and earlier records (history) | ") + sDim.Render(tilde(ops.JournalPath())) + "\n\n")
+	b.WriteString("\n " + sDim.Render("everything backup-code did here: the hourly job (auto), commands (cli), this dashboard, and earlier records (history) | ") + sDim.Render(tilde(ops.JournalPath())) + "\n\n")
 	switch {
 	case l.err != nil:
 		b.WriteString(" " + sFail.Render(l.err.Error()))

@@ -4,8 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 
-	"github.com/helloguille/bak/internal/bak"
-	"github.com/helloguille/bak/internal/crypto"
+	"github.com/helloguille/backup-code/internal/bak"
+	"github.com/helloguille/backup-code/internal/crypto"
 )
 
 // A pack file is a sequence of independently encrypted blobs followed by an

@@ -1,4 +1,4 @@
-// Package cfg loads and validates bak's configuration, per-directory
+// Package cfg loads and validates backup-code's configuration, per-directory
 // .backup.json policies, run state and repository passwords.
 package cfg
 
@@ -25,7 +25,7 @@ type Config struct {
 	Policies *bool `json:"policies,omitempty"`
 	// Manifest: after each backup, write manifest.json to
 	// the storage, unencrypted, listing snapshots, dates, folders and file
-	// counts, so anyone can see what is there without bak (default true).
+	// counts, so anyone can see what is there without backup-code (default true).
 	Manifest  *bool           `json:"manifest,omitempty"`
 	Assistant AssistantConfig `json:"assistant,omitzero"`
 }
@@ -37,7 +37,7 @@ type AssistantConfig struct {
 }
 
 // Volume is a registered disk, recognised by its UUID wherever it mounts
-// (see `bak volume add`).
+// (see `backup-code volume add`).
 type Volume struct {
 	UUID  string    `json:"uuid"`
 	Label string    `json:"label"` // Finder name when registered
@@ -89,7 +89,7 @@ type Set struct {
 	Targets  map[string]*Target `json:"targets"`
 	// Encryption "none" keeps the set in the storage's no-password
 	// repository (see OpenKey): anyone with the storage can read it, and on a
-	// disk bak also keeps a readable copy of the latest snapshot.
+	// disk backup-code also keeps a readable copy of the latest snapshot.
 	Encryption string `json:"encryption,omitempty"`
 }
 
@@ -97,8 +97,8 @@ type Set struct {
 func (s *Set) Open() bool { return s != nil && s.Encryption == "none" }
 
 // OpenKey is the published passphrase of the no-password repositories, so
-// they open with bak alone, also without this config.
-const OpenKey = "bak-open"
+// they open with backup-code alone, also without this config.
+const OpenKey = "bak-open" // written into every unencrypted repository: it keeps the old name
 
 // OpenVariant is where the no-password repository lives next to the
 // storage's password repository: the same place with "-open" appended.
@@ -108,13 +108,13 @@ func (s *Storage) OpenVariant() *Storage {
 	case "gcs", "s3":
 		p := strings.Trim(s.Prefix, "/")
 		if p == "" {
-			p = "bak"
+			p = Name
 		}
 		o.Prefix = p + "-open"
 	default:
 		p := strings.TrimRight(s.Path, `/\`)
 		if p == "" {
-			p = "bak"
+			p = Name
 		}
 		o.Path = p + "-open"
 	}
@@ -175,18 +175,18 @@ func (r Retention) String() string {
 	return strings.Join(parts, ", ")
 }
 
-// Dir is bak's config folder: $BAK_HOME or ~/.config/bak.
+// Dir is the config folder: $BACKUP_CODE_HOME or ~/.config/backup-code.
 func Dir() string {
-	if d := os.Getenv("BAK_HOME"); d != "" {
+	if d := Env("HOME"); d != "" {
 		return d
 	}
 	h, _ := os.UserHomeDir()
-	return filepath.Join(h, ".config", "bak")
+	return filepath.Join(h, ".config", Name)
 }
 
-// Path is the config file location ($BAK_CONFIG overrides).
+// Path is the config file location ($BACKUP_CODE_CONFIG overrides).
 func Path() string {
-	if p := os.Getenv("BAK_CONFIG"); p != "" {
+	if p := Env("CONFIG"); p != "" {
 		return p
 	}
 	return filepath.Join(Dir(), "config.json")
@@ -196,7 +196,7 @@ func Path() string {
 func Load() (*Config, error) {
 	b, err := os.ReadFile(Path())
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("no config at %s: run `bak config` to start from an example, or open bak and ask the assistant", Path())
+		return nil, fmt.Errorf("no config at %s: run `backup-code config` to start from an example, or open backup-code and ask the assistant", Path())
 	}
 	if err != nil {
 		return nil, err
@@ -272,6 +272,12 @@ func (c *Config) Marshal() ([]byte, error) {
 func (c *Config) Validate() error {
 	var errs []string
 	for name, s := range c.Storages {
+		if p := NameProblem(name); p != "" {
+			errs = append(errs, fmt.Sprintf("storage %q: %s", name, p))
+		}
+		if s != nil && s.Type == "local" && s.Volume != "" && s.Volume != name && c.storagesOn(s.Volume) == 1 {
+			errs = append(errs, fmt.Sprintf("storage %q is the only one on disk %q: give both the disk's name", name, s.Volume))
+		}
 		if s == nil {
 			errs = append(errs, fmt.Sprintf("storage %q is empty", name))
 			continue
@@ -281,10 +287,10 @@ func (c *Config) Validate() error {
 			switch {
 			case s.Volume != "":
 				if _, ok := c.Volumes[s.Volume]; !ok {
-					errs = append(errs, fmt.Sprintf("storage %q: volume %q is not registered (bak volume add)", name, s.Volume))
+					errs = append(errs, fmt.Sprintf("storage %q: volume %q is not registered (backup-code volume add)", name, s.Volume))
 				}
 				if filepath.IsAbs(s.Path) {
-					errs = append(errs, fmt.Sprintf("storage %q: with a volume, path is a folder inside it (like \"bak\"), not %q", name, s.Path))
+					errs = append(errs, fmt.Sprintf("storage %q: with a volume, path is a folder inside it (like \"backup-code\"), not %q", name, s.Path))
 				}
 			case s.Path == "":
 				errs = append(errs, fmt.Sprintf("storage %q: local needs path or volume", name))
@@ -458,16 +464,16 @@ func ExpandHome(p string) string {
 	return p
 }
 
-// Example is the starter config `bak config` writes when there is none.
+// Example is the starter config `backup-code config` writes when there is none.
 const Example = `{
   "volumes": {
-    "red": { "uuid": "51D49780-017D-4EBC-AB81-6002D8F6DAC0", "label": "RED" }
+    "red": { "uuid": "8F3A2C1E-5B7D-4E9A-9C21-3D6B0A4F7E12", "label": "RED" }
   },
   "storages": {
-    "ssd":     { "type": "local", "volume": "red", "path": "bak" },
-    "gbucket": { "type": "gcs",   "bucket": "my-backups", "prefix": "bak" },
+    "ssd":     { "type": "local", "volume": "red", "path": "backup-code" },
+    "gbucket": { "type": "gcs",   "bucket": "my-backups", "prefix": "backup-code" },
     "server":  { "type": "sftp",  "host": "me@backup.example.com", "path": "/srv/bak" },
-    "r2":      { "type": "s3",    "endpoint": "ACCOUNT.r2.cloudflarestorage.com", "bucket": "bak",
+    "r2":      { "type": "s3",    "endpoint": "ACCOUNT.r2.cloudflarestorage.com", "bucket": "backup-code",
                  "access_key_env": "R2_ACCESS_KEY", "secret_key_env": "R2_SECRET_KEY" }
   },
   "global_exclude": [".DS_Store", "node_modules/", ".cache/", "*.tmp"],
@@ -475,7 +481,7 @@ const Example = `{
   "manifest": true,
   "sets": {
     "projects": {
-      "include": ["~/webapps/pms", "~/webapps/airlineceo"],
+      "include": ["~/code/shop", "~/code/blog"],
       "exclude": ["/backend/cache/", "/log/", "/tmp/", "*.log"],
       "targets": {
         "ssd":     { "schedule": "weekly", "keep": { "weekly": 8, "monthly": 6 } },
@@ -489,6 +495,41 @@ const Example = `{
   }
 }
 `
+
+// storagesOn counts the storages on a registered disk.
+func (c *Config) storagesOn(vol string) int {
+	n := 0
+	for _, s := range c.Storages {
+		if s != nil && s.Type == "local" && s.Volume == vol {
+			n++
+		}
+	}
+	return n
+}
+
+// NameProblem says what is wrong with a storage or disk name, or "".
+// Names follow the disk's own label, so spaces, capitals and _ are fine;
+// only characters backup-code uses itself, or that cannot be in a file name, are not.
+func NameProblem(name string) string {
+	switch {
+	case name == "":
+		return "a name is needed"
+	case strings.TrimSpace(name) != name:
+		return "no spaces at the start or the end"
+	case name == "." || name == "..":
+		return "not . or .."
+	case len([]rune(name)) > 64:
+		return "at most 64 characters"
+	case strings.ContainsAny(name, "|/\\:*?\"<>"):
+		return `none of | / \ : * ? " < >`
+	}
+	for _, r := range name {
+		if r < 32 || r == 127 {
+			return "no control characters"
+		}
+	}
+	return ""
+}
 
 // WriteManifest reports whether storage gets a readable manifest: the
 // storage's own setting, else the global one, else yes.

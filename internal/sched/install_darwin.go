@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/helloguille/backup-code/internal/cfg"
 )
 
 var plist = `<?xml version="1.0" encoding="UTF-8"?>
@@ -29,7 +31,7 @@ func Install(bin string) (string, error) {
 	home, _ := os.UserHomeDir()
 	p := Plist()
 	body := strings.NewReplacer("{{label}}", Label, "{{bin}}", bin,
-		"{{log}}", filepath.Join(home, "Library", "Logs", "bak.log")).Replace(plist)
+		"{{log}}", filepath.Join(home, "Library", "Logs", cfg.Name+".log")).Replace(plist)
 	_ = exec.Command("launchctl", "unload", p).Run()
 	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 		return "", err
@@ -37,11 +39,12 @@ func Install(bin string) (string, error) {
 	if out, err := exec.Command("launchctl", "load", "-w", p).CombinedOutput(); err != nil {
 		return "", fmt.Errorf("launchctl: %v: %s", err, out)
 	}
-	return fmt.Sprintf("installed %s\nchecks hourly; log: ~/Library/Logs/bak.log", p), nil
+	return fmt.Sprintf("installed %s\nchecks hourly; log: ~/Library/Logs/%s.log", p, cfg.Name), nil
 }
 
-func Uninstall() error {
-	p := Plist()
+func Uninstall() error { return unload(Plist()) }
+
+func unload(p string) error {
 	_ = exec.Command("launchctl", "unload", "-w", p).Run()
 	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 		return err

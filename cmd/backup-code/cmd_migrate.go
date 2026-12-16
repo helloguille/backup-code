@@ -6,8 +6,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/helloguille/bak/internal/ops"
 	"github.com/spf13/cobra"
+
+	"github.com/helloguille/backup-code/internal/ops"
 )
 
 func init() {
@@ -20,10 +21,10 @@ encrypted), its snapshots are still in the other repository of each storage,
 and its backups wait. migrate copies them, oldest first, with their dates,
 checks each copy, then asks before removing the old ones.
 
-  bak migrate photos                 every storage of the set
-  bak migrate photos 2022-files      one storage
-  bak migrate photos --yes           remove the old snapshots without asking
-  bak migrate photos --keep-old      leave them (they still show in bak snapshots)
+  backup-code migrate photos                 every storage of the set
+  backup-code migrate photos 2022-files      one storage
+  backup-code migrate photos --yes           remove the old snapshots without asking
+  backup-code migrate photos --keep-old      leave them (they still show in backup-code snapshots)
 
 Run it again after an interruption: snapshots already copied are skipped.`,
 		Args: needArgs(1, 2),
@@ -70,7 +71,7 @@ Run it again after an interruption: snapshots already copied are skipped.`,
 					fmt.Printf("Remove the %d old %s snapshots of %s from %s? [y/N] ", res.Old, other(kind), args[0], st)
 					a, _ := in.ReadString('\n')
 					if strings.ToLower(strings.TrimSpace(a)) != "y" {
-						fmt.Println("kept; remove them later with: bak migrate " + args[0] + " " + st + " --yes")
+						fmt.Println("kept; remove them later with: backup-code migrate " + args[0] + " " + st + " --yes")
 						continue
 					}
 				}

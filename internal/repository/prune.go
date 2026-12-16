@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/helloguille/bak/internal/backend"
-	"github.com/helloguille/bak/internal/bak"
+	"github.com/helloguille/backup-code/internal/backend"
+	"github.com/helloguille/backup-code/internal/bak"
 )
 
 // UsedBlobs walks the trees of every snapshot and returns all blobs they reference.
@@ -72,7 +72,7 @@ func (r *Repository) Prune(ctx context.Context, used bak.BlobSet, report func(st
 		if _, ok := sizes[id]; !ok {
 			for _, b := range blobs {
 				if used.Has(b.BlobHandle) {
-					return st, fmt.Errorf("pack %s holding needed data is missing from storage; run `bak check`", id.Str())
+					return st, fmt.Errorf("pack %s holding needed data is missing from storage; run `backup-code check`", id.Str())
 				}
 			}
 			continue // missing and unused: just leave it out of the new index

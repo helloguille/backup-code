@@ -8,12 +8,13 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/helloguille/bak/internal/bak"
-	"github.com/helloguille/bak/internal/cfg"
-	"github.com/helloguille/bak/internal/diff"
-	"github.com/helloguille/bak/internal/ops"
-	"github.com/helloguille/bak/internal/repository"
 	"github.com/spf13/cobra"
+
+	"github.com/helloguille/backup-code/internal/bak"
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/diff"
+	"github.com/helloguille/backup-code/internal/ops"
+	"github.com/helloguille/backup-code/internal/repository"
 )
 
 func init() {

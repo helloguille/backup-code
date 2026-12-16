@@ -2,19 +2,20 @@ package ui
 
 import (
 	"fmt"
-	"github.com/helloguille/bak/internal/volume"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 
+	"github.com/helloguille/backup-code/internal/volume"
+
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/helloguille/bak/internal/assistant"
-	"github.com/helloguille/bak/internal/cfg"
-	"github.com/helloguille/bak/internal/ops"
+	"github.com/helloguille/backup-code/internal/assistant"
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/ops"
 )
 
 // questionMsg carries an ask_user question from the assistant's goroutine.

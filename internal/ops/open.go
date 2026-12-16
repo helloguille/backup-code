@@ -6,14 +6,14 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/helloguille/bak/internal/bak"
-	"github.com/helloguille/bak/internal/cfg"
-	"github.com/helloguille/bak/internal/repository"
+	"github.com/helloguille/backup-code/internal/bak"
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/repository"
 )
 
 // OpenFor opens the repository a set uses on a storage: the password one,
 // or with open the no-password one next to it. With create, a missing
-// no-password repository is made (it needs no `bak init`).
+// no-password repository is made (it needs no `backup-code init`).
 func OpenFor(ctx context.Context, c *cfg.Config, name string, open, create bool) (*repository.Repository, error) {
 	if !open {
 		return Open(ctx, c, name)
@@ -130,7 +130,7 @@ func Snapshots(ctx context.Context, c *cfg.Config, name string) (bak.Snapshots, 
 }
 
 // Initialised reports whether a set can back up to a storage without a
-// `bak init` first: always for no-password sets.
+// `backup-code init` first: always for no-password sets.
 func Initialised(c *cfg.Config, set, name string) bool {
 	return c.Sets[set].Open() || cfg.HasPassword(name)
 }
@@ -154,7 +154,7 @@ func OpenRef(ctx context.Context, c *cfg.Config, name, set, ref string) (*reposi
 // OpenPair opens the repository holding both snapshots, for a diff.
 func OpenPair(ctx context.Context, c *cfg.Config, name string, a, b *bak.Snapshot) (*repository.Repository, error) {
 	if a.Open != b.Open {
-		return nil, fmt.Errorf("%s is %s and %s is %s: compare snapshots of one kind (bak migrate moves the older ones)",
+		return nil, fmt.Errorf("%s is %s and %s is %s: compare snapshots of one kind (backup-code migrate moves the older ones)",
 			a.ID().Str(), kindWord(a.Open), b.ID().Str(), kindWord(b.Open))
 	}
 	return OpenSnapshot(ctx, c, name, a)

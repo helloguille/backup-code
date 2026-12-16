@@ -14,11 +14,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/helloguille/bak/internal/bak"
-	"github.com/helloguille/bak/internal/filter"
-	"github.com/helloguille/bak/internal/repository"
 	"github.com/restic/chunker"
 	"golang.org/x/sync/errgroup"
+
+	"github.com/helloguille/backup-code/internal/bak"
+	"github.com/helloguille/backup-code/internal/filter"
+	"github.com/helloguille/backup-code/internal/repository"
 )
 
 // Progress is updated while a backup runs; read it from any goroutine.
@@ -65,8 +66,8 @@ func New(repo *repository.Repository, opt Options) *Archiver {
 }
 
 // Snapshot backs up paths (absolute) and returns the root tree and a summary.
-// The tree mirrors the full paths, like restic: /Users/me/webapps/pms is
-// stored as Users → me → webapps → pms.
+// The tree mirrors the full paths, like restic: /Users/me/code/shop is
+// stored as Users → me → code → shop.
 func (a *Archiver) Snapshot(ctx context.Context, paths []string) (bak.ID, *bak.SnapshotSummary, error) {
 	a.sum = bak.SnapshotSummary{Start: time.Now()}
 	root := &vdir{children: map[string]*vdir{}}

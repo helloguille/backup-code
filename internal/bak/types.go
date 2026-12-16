@@ -1,4 +1,4 @@
-// Package bak holds the core data model shared by every other package:
+// Package backup-code holds the core data model shared by every other package:
 // content IDs, blobs, trees, nodes and snapshots.
 package bak
 

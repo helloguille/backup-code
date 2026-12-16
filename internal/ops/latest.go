@@ -8,18 +8,18 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/helloguille/bak/internal/archiver"
-	"github.com/helloguille/bak/internal/bak"
-	"github.com/helloguille/bak/internal/cfg"
-	"github.com/helloguille/bak/internal/repository"
+	"github.com/helloguille/backup-code/internal/archiver"
+	"github.com/helloguille/backup-code/internal/bak"
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/repository"
 )
 
-const latestReadme = `Readable copies made by bak.
+const latestReadme = `Readable copies made by backup-code.
 
 Each folder here is the latest backup of one set whose encryption is "none",
 as plain files: open them with any program. Older versions are in the
-repository next to this folder; browse or restore them with bak (Snapshots
-tab, or bak restore). This folder is rebuilt from the repository after every
+repository next to this folder; browse or restore them with backup-code (Snapshots
+tab, or backup-code restore). This folder is rebuilt from the repository after every
 backup, so changes made here are overwritten.
 `
 
@@ -38,7 +38,7 @@ func LatestDir(c *cfg.Config, stName, set string) (string, error) {
 }
 
 // LatestLabel is where an include folder goes inside the readable copy:
-// relative to the home folder when it is in it (webapps/pms), else the
+// relative to the home folder when it is in it (code/shop), else the
 // whole path with the drive as a folder (C/Data, opt/srv).
 func LatestLabel(include string) string {
 	if h, err := os.UserHomeDir(); err == nil {

@@ -6,12 +6,12 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/helloguille/bak/internal/cfg"
-	"github.com/helloguille/bak/internal/ops"
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/ops"
 )
 
 // knownFolders maps folder names to their paths: every include path of
-// every set and the folders directly inside it ("pms" → ~/webapps/pms).
+// every set and the folders directly inside it ("shop" → ~/code/shop).
 // Names that point to two places are left out: they would mislead.
 func knownFolders(c *cfg.Config) map[string]string {
 	out := map[string]string{}
@@ -50,7 +50,7 @@ var wordRe = regexp.MustCompile("`[^`]*`|[A-Za-z0-9][A-Za-z0-9_.-]*[A-Za-z0-9]")
 
 // addPaths makes sure a folder the answer names is never ambiguous: after
 // the first mention of a known folder whose path the answer does not give,
-// it adds the path: "The PMS project" → "The PMS project (~/webapps/pms)".
+// it adds the path: "The Shop project" → "The Shop project (~/code/shop)".
 // A lowercase word counts only before "project", "folder" or "directory",
 // so ordinary words are left alone.
 func addPaths(c *cfg.Config, text string) string {

@@ -3,7 +3,7 @@ package repository
 import (
 	"sync"
 
-	"github.com/helloguille/bak/internal/bak"
+	"github.com/helloguille/backup-code/internal/bak"
 )
 
 // indexFile is the JSON stored (encrypted) in index/<id>.

@@ -8,13 +8,14 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/helloguille/bak/internal/ops"
+
+	"github.com/helloguille/backup-code/internal/ops"
 )
 
 // disksView is the Disks tab in the layout of Overview and Snapshots: the
 // disks in a framed column on the left, the selected one on the right.
 func (m *model) disksView() string {
-	w := m.wiz
+	w := m.disks
 	var b strings.Builder
 	b.WriteString("\n")
 	if m.cfg == nil {
@@ -27,7 +28,7 @@ func (m *model) disksView() string {
 	}
 	var fresh []string // plugged in, not registered yet
 	for _, d := range w.disks {
-		if d.reason == "" {
+		if d.isNew() {
 			fresh = append(fresh, d.in.Name)
 		}
 	}
@@ -44,26 +45,20 @@ func (m *model) disksView() string {
 	leftW := inner + 4
 	var left []string
 	for i, d := range w.disks {
-		text := " " + d.in.Name
-		tag := ""
-		if d.reason == "" {
-			tag = "new "
+		tag := "" // in the list only what needs a look: new or offline
+		if d.isNew() || d.offline {
+			tag = diskBadge(d)
 		}
-		text = ansi.Truncate(text, inner-2-len(tag), "…") // a space before the tag
-		text += strings.Repeat(" ", max(inner-1-lipgloss.Width(text)-len(tag), 0)) + tag
+		tw := lipgloss.Width(tag)
+		text := ansi.Truncate(" "+d.in.Name, inner-1-tw-1, "…") // a space before the badge
+		text += strings.Repeat(" ", max(inner-1-tw-lipgloss.Width(text), 0))
 		switch {
 		case i == w.cursor:
-			st := selRow
-			if d.offline {
-				st = st.Foreground(cWarn)
-			}
-			left = append(left, sAccent.Render("▌")+st.Render(ansi.Truncate(text, inner, "…")))
-		case d.offline:
-			left = append(left, " "+sWarn.Render(text))
+			left = append(left, sAccent.Render("▌")+selRow.Render(text)+tag)
 		case d.isMedia:
-			left = append(left, " "+sDim.Render(text))
+			left = append(left, " "+sDim.Render(text)+tag)
 		default:
-			left = append(left, " "+text)
+			left = append(left, " "+text+tag)
 		}
 	}
 	rw := m.w - 2 - leftW - 1 - 6
@@ -76,35 +71,44 @@ func (m *model) disksView() string {
 		b.WriteString(" " + sFail.Render(w.err) + "\n")
 	}
 	d := w.disks[w.cursor]
-	if d.reason == "" { // not registered yet
+	if w.renaming != "" {
+		b.WriteString(" " + sDim.Render("new name for storage and disk ") + w.newName.View() + "   " + help("enter", "rename both", "esc", "cancel"))
+		return b.String()
+	}
+	if d.isNew() { // not registered yet
 		b.WriteString(" " + help("↑↓", "select", "enter", "register it for backups", "m", "it holds backups (never back it up)"))
+	} else if d.registered != "" && !d.isMedia {
+		b.WriteString(" " + help("↑↓", "select", "n", "rename (storage and disk)"))
 	} else {
 		b.WriteString(" " + help("↑↓", "select"))
 	}
 	return b.String()
 }
 
+// diskBadge says what a disk is to backup-code, in the words of the other tabs.
+func diskBadge(d diskRow) string {
+	switch {
+	case d.offline:
+		return offlineBadge()
+	case d.isMedia || d.media:
+		return badge("BACKUP MEDIA", cGrey)
+	case d.registered != "":
+		return badge("CONNECTED", cOK)
+	case d.picked:
+		return badge("FOR BACKUPS", cAccent)
+	}
+	return badge("NEW", cAccent)
+}
+
 // diskDetail describes one disk: what it is, its space, what is backed up
-// to it, and how bak recognises it.
+// to it, and how backup-code recognises it.
 func (m *model) diskDetail(d diskRow, width int) string {
 	var lines []string
 	add := func(k, v string) { lines = append(lines, sDim.Render(cell(k, 14))+v) }
-	label := badge("NEW", cAccent)
-	switch {
-	case d.offline:
-		label = badge("OFFLINE", cGrey)
-	case d.isMedia:
-		label = badge("BACKUP MEDIA", cDim)
-	case d.registered != "":
-		label = badge("CONNECTED", cOK)
-	case d.media:
-		label = badge("BACKUP MEDIA", cWarn)
-	case d.picked:
-		label = badge("FOR BACKUPS", cAccent)
-	}
-	head := label + "  "
-	if d.registered != "" && !d.isMedia { // a storage: named the way Overview names it
-		head += sDim.Render("storage ") + sBold.Render(d.registered) + sDim.Render("  disk "+d.in.Name)
+	storage := ops.StorageOn(m.cfg, d.registered)
+	head := diskBadge(d) + "  "
+	if storage != "" { // named the way Overview names it; the disk has the same name
+		head += sDim.Render("storage ") + sBold.Render(storage)
 	} else {
 		head += sDim.Render("disk ") + sBold.Render(d.in.Name)
 		if d.registered == "" {
@@ -127,11 +131,11 @@ func (m *model) diskDetail(d diskRow, width int) string {
 	lines = append(lines, sectionHead("backups", "", width))
 	switch {
 	case d.isMedia || d.media:
-		add("none", sDim.Render("it holds backups made elsewhere; bak never backs it up"))
+		add("none", sDim.Render("it holds backups made elsewhere; backup-code never backs it up"))
 	case d.registered == "":
 		add("none", sDim.Render("register it (enter) to back up to it"))
 		if d.hasRepo {
-			add("found", sWarn.Render("a bak repository in "+tilde(d.in.Mount)+"/bak"))
+			add("found", sWarn.Render("a backup-code repository in "+tilde(d.in.Mount)+"/bak"))
 		}
 	default:
 		now := time.Now()
@@ -139,7 +143,7 @@ func (m *model) diskDetail(d diskRow, width int) string {
 		sort.Slice(pairs, func(i, j int) bool { return pairs[i].Set < pairs[j].Set })
 		n := 0
 		for _, p := range pairs {
-			if s := m.cfg.Storages[p.Storage]; s == nil || s.Volume != d.registered {
+			if s := m.cfg.Storages[p.Storage]; s == nil || s.Volume != d.registered || d.registered == "" {
 				continue
 			}
 			n++
@@ -153,9 +157,9 @@ func (m *model) diskDetail(d diskRow, width int) string {
 			add(p.Set, last)
 		}
 		if n == 0 {
-			add("none yet", sDim.Render("add storage "+d.registered+" to a set's targets"))
+			add("none yet", sDim.Render("add storage "+storage+" to a set's targets"))
 		}
-		if s := m.cfg.Storages[d.registered]; s != nil && !d.offline {
+		if s := m.cfg.Storages[storage]; s != nil && !d.offline {
 			if p, err := ops.LocalPath(m.cfg, s); err == nil {
 				add("folder", tilde(p))
 			}

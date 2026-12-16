@@ -11,8 +11,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/helloguille/bak/internal/cfg"
-	"github.com/helloguille/bak/internal/ops"
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/ops"
 )
 
 // planView is the Plan tab: the config file in an editor. ctrl+s checks it
@@ -49,7 +49,7 @@ func (v *planView) resize(w, h int) {
 	v.ed.SetHeight(v.h)
 }
 
-// validate checks the text as bak reads a config, once per change.
+// validate checks the text as backup-code reads a config, once per change.
 func (v *planView) validate() {
 	text := v.ed.Value()
 	if text == v.check && v.ready {
@@ -137,7 +137,7 @@ func (v *planView) update(m *model, msg tea.Msg) tea.Cmd {
 	return c
 }
 
-// save checks the text as bak reads a config, then writes it as typed.
+// save checks the text as backup-code reads a config, then writes it as typed.
 func (v *planView) save(m *model) {
 	text := v.ed.Value()
 	if text == v.loaded {

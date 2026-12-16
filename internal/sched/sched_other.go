@@ -2,6 +2,6 @@
 
 package sched
 
-func query() Status { return Status{Where: "cron (bak backup --due)"} }
+func query() Status { return Status{Where: "cron (backup-code backup --due)"} }
 
 func installedFile() string { return "" }

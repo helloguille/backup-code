@@ -3,29 +3,39 @@ package ui
 import (
 	"context"
 	"fmt"
-	"github.com/helloguille/bak/internal/sched"
 	"os"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/helloguille/backup-code/internal/sched"
+
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/helloguille/bak/internal/archiver"
-	"github.com/helloguille/bak/internal/assistant"
-	"github.com/helloguille/bak/internal/cfg"
-	"github.com/helloguille/bak/internal/checker"
-	"github.com/helloguille/bak/internal/ops"
+
+	"github.com/helloguille/backup-code/internal/archiver"
+	"github.com/helloguille/backup-code/internal/assistant"
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/checker"
+	"github.com/helloguille/backup-code/internal/ops"
 )
 
 // program lets background goroutines send messages into the UI.
 var program *tea.Program
 
 // Run starts the dashboard.
-func Run(ctx context.Context) error {
+func Run(ctx context.Context) error { return run(ctx, -1) }
+
+// RunDisks opens the dashboard on the Disks tab (backup-code volume).
+func RunDisks(ctx context.Context) error { return run(ctx, tabDisks) }
+
+func run(ctx context.Context, tab int) error {
 	m := newModel(ctx)
+	if tab >= 0 && m.cfgErr == nil {
+		m.start = m.switchTab(tab)
+	}
 	program = tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx))
 	_, err := program.Run()
 	if err == tea.ErrProgramKilled && ctx.Err() != nil {
@@ -55,6 +65,7 @@ var tabNames = []string{"Overview", "Plan", "Snapshots", "Disks", "Log", "Assist
 func tabKey(t int) string { return fmt.Sprint(t + 1) }
 
 type model struct {
+	start   tea.Cmd  // what opening the first tab asked for (backup-code volume opens on Disks)
 	confirm *confirm // a yes/no question waiting in the footer
 
 	ctx    context.Context
@@ -75,7 +86,7 @@ type model struct {
 	joblog []string
 	logs   logView
 	flash  string
-	wiz    *volWizard // disk registration, shown over the current tab
+	disks  *diskTab // the Disks tab
 
 	scans     map[string]*setScan // what each set would back up now
 	scanGen   int
@@ -109,6 +120,12 @@ type (
 func newModel(ctx context.Context) *model {
 	m := &model{ctx: ctx, spin: spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(sAccent))}
 	m.reload()
+	if m.cfg != nil { // a disk renamed in Finder: its storage follows
+		if done := ops.Tidy(m.cfg, "dashboard"); len(done) > 0 {
+			m.reload()
+			m.flash = "renamed after its disk: " + strings.Join(done, " | ")
+		}
+	}
 	m.chat = newChat(ctx)
 	m.plan = newPlanView()
 	if m.cfgErr != nil {
@@ -130,7 +147,7 @@ func (m *model) reload() {
 }
 
 func (m *model) Init() tea.Cmd {
-	return tea.Batch(m.spin.Tick, tick(), m.chat.input.Focus())
+	return tea.Batch(m.spin.Tick, tick(), m.chat.input.Focus(), m.start)
 }
 
 type autoStatusMsg sched.Status
@@ -258,9 +275,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.scanForce = true // files were read: the picture may have moved
 		}
 		return m, nil
-	case wizScanMsg:
-		if m.wiz != nil && m.tab == tabDisks { // the scan loop stops off the tab
-			return m, m.wiz.update(msg)
+	case diskScanMsg:
+		if len(msg.renamed) > 0 {
+			m.reload()
+			m.flash = "renamed after its disk: " + strings.Join(msg.renamed, " | ")
+		}
+		if m.disks != nil && m.tab == tabDisks { // the scan loop stops off the tab
+			return m, m.disks.update(msg)
 		}
 		return m, nil
 	case tea.KeyMsg:
@@ -270,16 +291,20 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.String() == "y" {
 				m.enqueue(q.job)
 			} else {
-				m.flash = "kept; remove them later with: bak migrate " + q.job.Set + " " + q.job.Storage + " --yes"
+				m.flash = "kept; remove them later with: backup-code migrate " + q.job.Set + " " + q.job.Storage + " --yes"
 			}
 			return m, nil
 		}
 		if c, handled := m.globalKey(msg); handled {
 			return m, c
 		}
-		if m.tab == tabDisks && m.wiz != nil {
-			c := m.wiz.update(msg)
-			if m.wiz.closed { // registered: start over with a fresh list
+		if m.tab == tabDisks && m.disks != nil {
+			c := m.disks.update(msg)
+			if m.disks.changed != "" { // a storage renamed
+				m.reload()
+				m.flash, m.disks.changed = m.disks.changed, ""
+			}
+			if m.disks.closed { // registered: start over with a fresh list
 				m.reload()
 				return m, m.openDisks()
 			}
@@ -321,35 +346,26 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) globalKey(k tea.KeyMsg) (tea.Cmd, bool) {
-	typing := m.tab == tabAssistant && m.chat.typing() ||
-		m.tab == tabDisks && m.wiz != nil && m.wiz.step == stepForm
-	if m.tab == tabPlan && m.plan.editing { // tab indents there; shift+tab still cycles the tabs
-		if k.String() == "shift+tab" {
-			return m.switchTab((m.tab + 1) % len(tabNames)), true
-		}
-		if k.String() == "ctrl+c" {
-			if m.job != nil {
-				m.job.cancel()
-			}
-			return tea.Quit, true
-		}
-		return nil, false
-	}
+	typing := m.tab == tabAssistant && m.chat.typing() || // keys are text there:
+		m.tab == tabPlan && m.plan.editing || // only ctrl+c and shift+tab get past
+		m.tab == tabDisks && m.disks != nil && (m.disks.step == stepForm || m.disks.renaming != "")
 	switch k.String() {
 	case "ctrl+c":
 		if m.job != nil {
 			m.job.cancel()
 		}
 		return tea.Quit, true
-	case "shift+tab", "tab": // shift+tab is the one key that cycles everywhere
+	case "shift+tab": // the one key that cycles the tabs; tab is left to what is on screen
 		return m.switchTab((m.tab + 1) % len(tabNames)), true
 	}
 	if typing {
 		return nil, false
 	}
 	switch k.String() {
-	case "1", "2", "3", "4", "5", "6":
-		return m.switchTab(int(k.String()[0] - '1')), true
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+		if t := int(k.String()[0] - '1'); t < len(tabNames) {
+			return m.switchTab(t), true
+		}
 	case "S": // from any tab: the footer offers it
 		if !m.auto.Running(time.Now()) {
 			return installAuto(), true
@@ -384,14 +400,13 @@ func (m *model) switchTab(t int) tea.Cmd {
 // openDisks shows the disk list, scanning again every two seconds while
 // the tab is open; a form in progress is kept.
 func (m *model) openDisks() tea.Cmd {
-	if m.wiz == nil || m.wiz.closed || m.wiz.step == stepDone {
-		m.wiz = newVolWizard()
-		m.wiz.inTab = true
+	if m.disks == nil || m.disks.closed || m.disks.step == stepDone {
+		m.disks = &diskTab{}
 	}
-	if m.wiz.step != stepPick {
+	if m.disks.step != stepPick {
 		return nil
 	}
-	return m.wiz.init()
+	return m.disks.init()
 }
 
 func (m *model) enqueue(j assistant.Job) {
@@ -499,7 +514,7 @@ func (m *model) View() string {
 			tabs = append(tabs, sTab.Render(label))
 		}
 	}
-	header := sTitle.Render(" bak ") + " " + strings.Join(tabs, "")
+	header := sTitle.Render(" backup-code ") + " " + strings.Join(tabs, "")
 	rule := sDim.Render(strings.Repeat("─", m.w))
 
 	var body string
@@ -518,11 +533,11 @@ func (m *model) tabView() string {
 	case tabSnapshots:
 		body = m.snaps.view(m)
 	case tabDisks:
-		if m.wiz != nil {
-			if m.wiz.inTab && m.wiz.step == stepPick {
+		if m.disks != nil {
+			if m.disks.step == stepPick {
 				body = m.disksView()
 			} else {
-				body = "\n " + strings.ReplaceAll(m.wiz.view(m.w-2), "\n", "\n ")
+				body = "\n " + strings.ReplaceAll(m.disks.view(m.w-2), "\n", "\n ")
 			}
 		}
 	case tabLog:

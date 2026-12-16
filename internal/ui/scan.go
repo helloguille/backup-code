@@ -12,9 +12,10 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/helloguille/bak/internal/archiver"
-	"github.com/helloguille/bak/internal/cfg"
-	"github.com/helloguille/bak/internal/ops"
+
+	"github.com/helloguille/backup-code/internal/archiver"
+	"github.com/helloguille/backup-code/internal/cfg"
+	"github.com/helloguille/backup-code/internal/ops"
 )
 
 // setScan is what a backup of one set would contain right now, measured in
@@ -129,9 +130,7 @@ func runScan(ctx context.Context, c *cfg.Config, set *cfg.Set) *setScan {
 		s.bytes += r.Bytes
 		s.exclCount += r.ExcludedCount
 		s.truncated = s.truncated || r.Truncated
-		for _, d := range r.Folders {
-			s.largest = append(s.largest, d)
-		}
+		s.largest = append(s.largest, r.Folders...)
 		excl = append(excl, r.Excluded...)
 	}
 	sort.Slice(s.largest, func(i, j int) bool { return s.largest[i].Bytes > s.largest[j].Bytes })

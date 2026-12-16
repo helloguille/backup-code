@@ -7,7 +7,8 @@ import (
 	"github.com/charmbracelet/bubbles/table"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/helloguille/bak/internal/assistant"
+
+	"github.com/helloguille/backup-code/internal/assistant"
 )
 
 // chatPicker lists saved conversations in a Bubbles table.
