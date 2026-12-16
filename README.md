@@ -1,12 +1,15 @@
-# bak: Claude Code for backups
+# backup-code: Claude Code for backups
 
 You tell it what matters in plain words. It writes the backup plan as a
 declarative config, shows you the diff, and once you say yes it keeps that plan
 true: deduplicated, verified snapshots on your disks, servers and cloud
-buckets, encrypted or, set by set, readable without bak.
+buckets, encrypted or, set by set, readable without backup-code.
+
+![backup-code dashboard](docs/demo.gif)
 
 ```
-bak                       dashboard: Overview | Plan | Snapshots | Disks | Log | Assistant
+go install github.com/helloguille/backup-code/cmd/backup-code@latest
+backup-code
 ```
 
 An example conversation in the Assistant tab:
@@ -14,16 +17,16 @@ An example conversation in the Assistant tab:
 ```
 › back up my projects to the red disk every day, but not the build folders
 
-  ~/webapps holds 41 projects (5.8 GiB to back up). Build output is already
+  ~/code holds 41 projects (5.8 GiB to back up). Build output is already
   left out by the global excludes (node_modules/, target/, tmp/), except
-  ~/webapps/airlineceo/backend/cache/, which is 8.3 GiB of generated files.
-  I'll add a set "projects" for ~/webapps, going to red daily, keeping 7 daily
-  and 4 weekly, and exclude /airlineceo/backend/cache/.
+  ~/code/blog/backend/cache/, which is 8.3 GiB of generated files.
+  I'll add a set "projects" for ~/code, going to red daily, keeping 7 daily
+  and 4 weekly, and exclude /blog/backend/cache/.
 
-  ~/.config/bak/config.json
+  ~/.config/backup-code/config.json
   +   "projects": {
-  +     "include": ["~/webapps"],
-  +     "exclude": ["/airlineceo/backend/cache/"],
+  +     "include": ["~/code"],
+  +     "exclude": ["/blog/backend/cache/"],
   +     "targets": { "red": { "schedule": "daily", "keep": { "daily": 7, "weekly": 4 } } }
   +   }
 
@@ -32,29 +35,29 @@ An example conversation in the Assistant tab:
 
 ## Like Claude Code, for backups
 
-| Claude Code | bak |
+| Claude Code | backup-code |
 |---|---|
 | Works in your terminal, next to your code | Works in your terminal, next to your files |
 | You say what you want; it reads the code first | You say what you want; it reads your folders, sizes, disks and snapshots first |
 | Proposes edits as diffs, applies them when you approve | Proposes config and `.backup.json` changes as diffs, applies them when you press `y` |
 | `CLAUDE.md` in a folder tells it how to treat that folder | `.backup.json` in a folder says what to leave out there, where it may go, and why |
-| Your code in git is the source of truth | One declarative file, `~/.config/bak/config.json`, is the source of truth |
+| Your code in git is the source of truth | One declarative file, `~/.config/backup-code/config.json`, is the source of truth |
 | Runs tests to check its work | Checks every storage monthly: structure, data, and files compared byte for byte |
 
 The assistant never sees passwords or encryption keys, and nothing changes
 without your approval. You can always skip it: edit the config by hand
-(`bak config` opens it in `$EDITOR` and validates it), or keep it in git with
+(`backup-code config` opens it in `$EDITOR` and validates it), or keep it in git with
 your dotfiles.
 
 ## How it works
 
 1. **Declare** the end state: which folders form a set, where each set goes,
    how often, and how many snapshots to keep.
-2. **bak keeps it true**: an hourly job runs whatever is due, waits for
+2. **backup-code keeps it true**: an hourly job runs whatever is due, waits for
    unplugged disks, and checks each storage monthly. The footer of the
    dashboard says whether it is running.
 3. **Look and ask**: the dashboard shows every set, what it includes and
-   leaves out, the next and last backup, and a log of everything bak did. Ask
+   leaves out, the next and last backup, and a log of everything backup-code did. Ask
    the assistant anything about it, from "why is projects so big?" to "when
    does my photo library run next?"
 
@@ -65,20 +68,20 @@ A full one:
 ```json
 {
   "volumes": {
-    "red": { "uuid": "51D49780-017D-4EBC-AB81-6002D8F6DAC0", "label": "RED" }
+    "red": { "uuid": "8F3A2C1E-5B7D-4E9A-9C21-3D6B0A4F7E12", "label": "RED" }
   },
   "storages": {
-    "ssd":     { "type": "local", "volume": "red", "path": "bak" },
-    "gbucket": { "type": "gcs",   "bucket": "my-backups", "prefix": "bak" },
-    "server":  { "type": "sftp",  "host": "me@backup.example.com", "path": "/srv/bak" },
-    "r2":      { "type": "s3",    "endpoint": "ACCOUNT.r2.cloudflarestorage.com", "bucket": "bak",
+    "ssd":     { "type": "local", "volume": "red", "path": "backup-code" },
+    "gbucket": { "type": "gcs",   "bucket": "my-backups", "prefix": "backup-code" },
+    "server":  { "type": "sftp",  "host": "me@backup.example.com", "path": "/srv/backup-code" },
+    "r2":      { "type": "s3",    "endpoint": "ACCOUNT.r2.cloudflarestorage.com", "bucket": "backup-code",
                  "access_key_env": "R2_ACCESS_KEY", "secret_key_env": "R2_SECRET_KEY" }
   },
   "global_exclude": [".DS_Store", "node_modules/", ".cache/", "*.tmp"],
   "policies": true,
   "sets": {
     "projects": {
-      "include": ["~/webapps/pms", "~/webapps/airlineceo"],
+      "include": ["~/code/shop", "~/code/blog"],
       "exclude": ["/backend/cache/", "/log/", "/tmp/", "*.log"],
       "targets": {
         "ssd":     { "schedule": "weekly", "keep": { "weekly": 8, "monthly": 6 } },
@@ -98,7 +101,7 @@ A full one:
 | `sets` | Named groups of folders and files (`include`), what to leave out (`exclude`), and where each goes (`targets`). |
 | `targets.<storage>` | `schedule`: `hourly`, `daily`, `weekly`, `monthly`, `yearly`, `manual` or a duration like `12h`. `keep`: a number, or `{"daily", "weekly", "monthly", "yearly"}` counts. |
 | `storages` | Where snapshots live: `local` (a folder, or a folder on a registered `volume`), `sftp` (ssh-agent or `~/.ssh` keys, known_hosts checked), `gcs` (`gcloud auth application-default login`), `s3` (any S3-compatible service). |
-| `volumes` | Disks registered by UUID, like Docker named volumes: bak finds the disk wherever it is mounted and never writes to a different disk with the same label. |
+| `volumes` | Disks registered by UUID, like Docker named volumes: backup-code finds the disk wherever it is mounted and never writes to a different disk with the same label. A storage alone on a disk has the disk's own name: renaming one renames the other (`backup-code storage rename`, or **n** in Disks), and a disk renamed in Finder is followed. Buckets and servers default to the bucket's name or the host. |
 | `global_exclude` | Patterns left out of every set. |
 | `policies` | Whether `.backup.json` files in folders are read (a set can override it). |
 
@@ -135,22 +138,22 @@ Both kinds are the same repository format with the same features
 (snapshots, history, keep rules, restore, diff, checks). Only the key
 differs: an unencrypted set goes to a second repository next to the
 encrypted one, whose key opens with the published passphrase `bak-open`, so
-it needs no `bak init` and opens with bak alone. On a disk or local folder,
-bak also keeps the latest snapshot as plain files you can open in Finder or
-Explorer, without bak:
+it needs no `backup-code init` and opens with backup-code alone. On a disk or local folder,
+backup-code also keeps the latest snapshot as plain files you can open in Finder or
+Explorer, without backup-code:
 
 ```
-/Volumes/RED/bak/               encrypted sets
-/Volumes/RED/bak-open/          unencrypted sets
-/Volumes/RED/bak-latest/photos/ the latest backup of photos, as plain files
+/Volumes/RED/backup-code/               encrypted sets
+/Volumes/RED/backup-code-open/          unencrypted sets
+/Volumes/RED/backup-code-latest/photos/ the latest backup of photos, as plain files
 ```
 
-Older versions of an unencrypted set are read through bak (Snapshots tab,
-`bak restore`). Whoever has the disk, or the cloud provider, can read an
+Older versions of an unencrypted set are read through backup-code (Snapshots tab,
+`backup-code restore`). Whoever has the disk, or the cloud provider, can read an
 unencrypted set.
 
 Changing a set's encryption leaves its snapshots in the other repository,
-and its backups wait until you migrate them: `bak migrate photos`, or **M**
+and its backups wait until you migrate them: `backup-code migrate photos`, or **M**
 in Overview. It copies every snapshot with its date, checks each copy, then
 asks before removing the old ones. Run it again after an interruption: what
 was copied is skipped. Switching to encrypted also removes the readable copy.
@@ -167,20 +170,20 @@ A folder can declare its own rules, which apply there and below. Think of it as
 
 ## The dashboard
 
-`bak` opens six tabs:
+`backup-code` opens six tabs:
 
 - **Overview**: every set, its label (OK, due, failing), what it includes and
   leaves out with sizes, the next backup, the last backup and the last check.
   Enter opens any path to see why it is included or excluded; `p` edits the rule.
-- **Plan**: the config file in an editor. `ctrl+s` checks it as bak reads
+- **Plan**: the config file in an editor. `ctrl+s` checks it as backup-code reads
   it (with the line of any mistake) and saves it; `ctrl+r` drops your changes.
 - **Snapshots**: snapshots by date. Browse the files of any snapshot, see what
   changed, and restore a file or folder to where it came from (current versions
   are kept, renamed) or to a new folder.
 - **Disks**: connected and registered disks, what each one backs up, and when
   it last did.
-- **Log**: everything bak did on this computer, from the hourly job, commands
-  and the dashboard, by day. It is the file `bak.log` in bak's state folder,
+- **Log**: everything backup-code did on this computer, from the hourly job, commands
+  and the dashboard, by day. It is the file `backup-code.log` in backup-code's state folder,
   the same on every system.
 - **Assistant**: chat with Claude about your backups. It always names the full
   path of what it talks about, and every change waits for your approval.
@@ -190,21 +193,23 @@ The footer shows whether automatic backups are running.
 ## Commands
 
 ```
-bak volume                detect disks and register them (also: bak volume add red /Volumes/RED)
-bak init ssd              create the encrypted repository on a storage (password goes to the system keyring;
-                          not needed for sets with "encryption": "none")
-bak backup [set] [--to s] back up now               bak backup --due    what the schedule says
-bak preview projects      what would be included and left out, and why, without reading files
-bak snapshots ssd         list snapshots (both repositories)
-bak migrate photos        move a set's snapshots after its encryption changed
-bak diff                  what changed between two snapshots (asks for storage, set, from and to)
-bak ls ssd latest --set projects
-bak restore ssd latest --set projects --target ~/restore [--include path]
-bak check ssd [--read-data 10] [--compare 20]      verify
-bak forget ssd [-n]       apply keep rules, prune unused data
-bak policy list|show|edit folder                    per-folder .backup.json
-bak schedule install      hourly backup --due (launchd, systemd timer or Task Scheduler)
-bak manifest              rewrite the readable manifest.json on storages
+backup-code                                            the dashboard
+backup-code volume                                     register disks (Disks tab)
+backup-code init ssd                                   create an encrypted repository; the password goes to the keyring
+backup-code backup [set] [--to ssd]                    back up now
+backup-code backup --due                               whatever the schedule says is due
+backup-code preview projects                           what is included and left out, and why
+backup-code snapshots ssd                              list snapshots
+backup-code ls ssd latest --set projects               list the files of a snapshot
+backup-code diff                                       what changed between two snapshots
+backup-code restore ssd latest --set projects --target ~/restore
+backup-code check ssd [--read-data 10] [--compare 20]  verify
+backup-code forget ssd [-n]                            apply keep rules, prune unused data
+backup-code migrate photos                             move a set's snapshots after its encryption changed
+backup-code storage rename A B                         rename a storage and its disk
+backup-code policy list|show|edit DIR                  per-folder .backup.json
+backup-code schedule install                           hourly job: launchd, systemd timer or Task Scheduler
+backup-code manifest                                   rewrite the readable manifest.json on storages
 ```
 
 ## Assistant
@@ -269,9 +274,15 @@ macOS, Linux and Windows (amd64 and arm64).
   without it the backups cannot be read.
 - Extended attributes, ACLs and hard links are not preserved.
 
+## Formerly bak
+
+The first run moves what still has the old name (config, state, the hourly
+job, keyring entries, and the folders on each disk once it is plugged in).
+`$BAK_*` variables still work, and repositories are unchanged.
+
 ## Build
 
 ```
-go build -o bin/bak ./cmd/bak && go test ./...
-GOOS=linux go build ./cmd/bak    GOOS=windows go build ./cmd/bak
+go build -o bin/backup-code ./cmd/backup-code && go test ./...
+GOOS=linux go build ./cmd/backup-code    GOOS=windows go build ./cmd/backup-code
 ```
