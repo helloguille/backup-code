@@ -18,7 +18,7 @@ func TestSuggestionsFromAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v := &chatView{cfg: c, offered: map[string]bool{}}
+	v := &chatView{conf: func() *cfg.Config { return c }, offered: map[string]bool{}}
 	text := "Here's the checklist.\n\nAlready in a set, not yet backed up:\n\n" +
 		"- [ ] `~/workspace`, `~/Documents`, `~/Desktop` (set `workspace`, about 1018 MiB)\n" +
 		"- [ ] `~/code` (set `projects`, 16.0 GiB before excludes)\n\n" +

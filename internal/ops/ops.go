@@ -39,23 +39,18 @@ func (l Logf) log(format string, args ...any) {
 	}
 }
 
-// LocalPath resolves where a local storage lives right now. For a storage on
-// a registered volume it finds the disk by UUID; volume.ErrNotConnected means
-// the disk is not plugged in.
-func LocalPath(c *cfg.Config, st *cfg.Storage) (string, error) {
-	if st.Volume == "" {
+// LocalPath resolves where a disk or local storage lives right now. A disk
+// is found by its UUID; volume.ErrNotConnected means it is not plugged in.
+func LocalPath(st *cfg.Storage) (string, error) {
+	if !st.OnDisk() {
 		return cfg.ExpandHome(st.Path), nil
 	}
-	v := c.Volumes[st.Volume]
-	if v == nil {
-		return "", fmt.Errorf("disk %q is not registered", st.Volume)
-	}
-	in, ok := volume.Find(v.UUID)
+	in, ok := volume.Find(st.UUID)
 	if !ok {
-		return "", fmt.Errorf("disk %s %w", v.Label, volume.ErrNotConnected)
+		return "", fmt.Errorf("its disk is %w", volume.ErrNotConnected)
 	}
 	if !in.Writable {
-		return "", fmt.Errorf("disk %s is mounted read-only at %s", v.Label, in.Mount)
+		return "", fmt.Errorf("its disk is mounted read-only at %s", in.Mount)
 	}
 	p := st.Path
 	if p == "" {
@@ -65,22 +60,19 @@ func LocalPath(c *cfg.Config, st *cfg.Storage) (string, error) {
 }
 
 // Available reports whether a storage can be reached without connecting to it.
-// Only disks are checked; network storages are assumed reachable.
+// Only disks and folders are checked; network storages are assumed reachable.
 func Available(c *cfg.Config, name string) (bool, string) {
 	st, ok := c.Storages[name]
 	if !ok {
 		return false, "unknown storage"
 	}
 	offline := func(why string) (bool, string) { return false, "OFFLINE storage " + name + " (" + why + ")" }
-	if st.Type == "local" && st.Volume != "" {
-		if _, err := LocalPath(c, st); err != nil {
-			if v := c.Volumes[st.Volume]; v != nil && v.Label == name {
-				return offline("its disk is " + volume.ErrNotConnected.Error()) // one name: no need to say it twice
-			}
+	switch st.Type {
+	case "disk":
+		if _, err := LocalPath(st); err != nil {
 			return offline(err.Error())
 		}
-	}
-	if st.Type == "local" && st.Volume == "" {
+	case "local":
 		// backup-code init creates the folder itself, but not the disk it is on
 		parent := filepath.Dir(cfg.ExpandHome(st.Path))
 		if _, err := os.Stat(parent); err != nil {
@@ -93,12 +85,12 @@ func Available(c *cfg.Config, name string) (bool, string) {
 // OpenBackend connects to a storage.
 func OpenBackend(ctx context.Context, c *cfg.Config, name string, st *cfg.Storage, create bool) (backend.Backend, error) {
 	switch st.Type {
-	case "local":
-		dir, err := LocalPath(c, st)
+	case "disk", "local":
+		dir, err := LocalPath(st)
 		if err != nil {
 			return nil, err
 		}
-		return local.Open(dir, create || st.Volume != "")
+		return local.Open(dir, create || st.OnDisk())
 	case "sftp":
 		return sftp.Open(st.Host, st.Path, st.Identity, create)
 	case "gcs":
@@ -122,7 +114,7 @@ func parallel(st *cfg.Storage) int {
 	if st.Parallel > 0 {
 		return st.Parallel
 	}
-	if st.Type == "local" {
+	if st.IsFolder() {
 		return 4
 	}
 	return 8
@@ -142,6 +134,8 @@ func Init(ctx context.Context, c *cfg.Config, name, password string) (string, er
 	if _, err := repository.Init(ctx, be, password); err != nil {
 		return "", err
 	}
+	yes := true
+	st.Encrypted = &yes // the caller records it (RecordEncrypted)
 	return be.Location(), nil
 }
 
@@ -228,7 +222,7 @@ func Backup(ctx context.Context, c *cfg.Config, setName, stName string, prog *ar
 			r.Files, r.Bytes, r.NewBytes = sum.TotalFiles, sum.TotalBytes, sum.BytesAdded
 			r.Warnings = len(sum.Warnings)
 			r.Duration = time.Since(start).Round(time.Second).String()
-			r.Open = set.Open()
+			r.Open = c.Storages[stName].Open()
 		})
 	}()
 
@@ -237,12 +231,12 @@ func Backup(ctx context.Context, c *cfg.Config, setName, stName string, prog *ar
 		return nil, err
 	}
 	defer unlock()
-	if state, _ := cfg.LoadState(); state != nil && NeedsMigration(c, setName, state.Runs[key]) {
-		return nil, fmt.Errorf("%s changed to %s: its snapshots on %s are still %s. Run `backup-code migrate %s %s` (or press M) first",
-			setName, kindWord(set.Open()), stName, kindWord(!set.Open()), setName, stName)
+	if state, _ := cfg.LoadState(); state != nil && NeedsMigration(c, stName, state.Runs[key]) {
+		return nil, fmt.Errorf("storage %s is %s now: the snapshots of %s there are still %s. Run `backup-code migrate %s %s` (or press M) first",
+			stName, kindWord(c.Storages[stName].Open()), setName, kindWord(!c.Storages[stName].Open()), setName, stName)
 	}
 	logf.log("opening %s", stName)
-	repo, err := OpenFor(ctx, c, stName, set.Open(), true)
+	repo, err := OpenFor(ctx, c, stName, c.Storages[stName].Open(), true)
 	if err != nil {
 		return nil, err
 	}
@@ -304,7 +298,7 @@ func Backup(ctx context.Context, c *cfg.Config, setName, stName string, prog *ar
 	} else if c.WriteManifest(stName) {
 		logf.log("manifest updated: %s", ManifestJSON)
 	}
-	if set.Open() {
+	if c.Storages[stName].Open() {
 		if dir, err := UpdateLatest(ctx, c, stName, repo, sn); err != nil {
 			logf.log("warning: readable copy not updated: %v", err)
 		} else if dir != "" {
@@ -488,8 +482,8 @@ func RunDue(ctx context.Context, c *cfg.Config, logf Logf) error {
 		logf.log("nothing due")
 	}
 	for _, p := range due {
-		if NeedsMigration(c, p.Set, st.Runs[p.Key()]) {
-			logf.log("%s → %s: now %s, waiting for backup-code migrate %s %s (or M in the dashboard)", p.Set, p.Storage, kindWord(c.Sets[p.Set].Open()), p.Set, p.Storage)
+		if NeedsMigration(c, p.Storage, st.Runs[p.Key()]) {
+			logf.log("%s → %s: the storage is %s now, waiting for backup-code migrate %s %s (or M in the dashboard)", p.Set, p.Storage, kindWord(c.Storages[p.Storage].Open()), p.Set, p.Storage)
 			continue
 		}
 		if ok, why := Available(c, p.Storage); !ok {

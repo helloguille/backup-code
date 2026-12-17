@@ -76,17 +76,13 @@ func findSources(ctx context.Context, c *cfg.Config) []source {
 			continue
 		}
 		s := source{Kind: "external_disk", Name: in.Name, Path: in.Mount, Coverage: "unregistered: ask the user what it holds"}
-		for n, v := range c.Volumes {
-			if !strings.EqualFold(v.UUID, in.UUID) {
-				continue
-			}
-			switch {
-			case v.BackupMedia:
-				s.Coverage = "backup media (" + n + "): holds backups or archives, never a source"
-			default:
-				s.Coverage = "backup-code storage (" + n + "): where backups go"
-			}
-			s.Note = v.Note
+		if n := c.SkipDiskOf(in.UUID); n != "" {
+			s.Coverage = "skip disk (" + n + "): holds backups or archives, never a source"
+			s.Note = c.SkipDisks[n].Note
+		}
+		if ns := c.StoragesOn(in.UUID); len(ns) > 0 {
+			s.Coverage = "backup-code storage (" + strings.Join(ns, ", ") + "): where backups go"
+			s.Note = c.Storages[ns[0]].Note
 		}
 		if in.TimeMachine {
 			s.Coverage = "Time Machine disk"

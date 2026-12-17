@@ -3,6 +3,8 @@ package ui
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -37,8 +39,8 @@ type chatView struct {
 	approval *approvalMsg
 	question *askState // an open ask_user checklist
 	w, h     int
-	cfg      *cfg.Config
-	changed  bool // a change was approved during this answer
+	conf     func() *cfg.Config // the dashboard's config: one copy, always current
+	changed  bool               // a change was approved during this answer
 	sentAt   time.Time
 	session  assistant.Usage // tokens since the conversation started
 	chatID   string          // file name of this conversation in the state dir
@@ -83,7 +85,11 @@ func newChat(ctx context.Context) chatView {
 			r := <-ch
 			return r.ans, r.ok
 		},
-		StartJob: func(j assistant.Job) error { send(queueJobMsg(j)); return nil },
+		StartJob: func(j assistant.Job) (<-chan assistant.JobDone, error) {
+			ch := make(chan assistant.JobDone, 1) // never blocks the dashboard
+			send(queueJobMsg{j, ch})
+			return ch, nil
+		},
 		Activity: func(s string) { send(activityMsg(s)) },
 		Step:     func(s assistant.Step) { send(stepMsg(s)) },
 		Scan:     scanForAssistant,
@@ -132,6 +138,7 @@ func (v *chatView) update(m *model, msg tea.Msg) tea.Cmd {
 					break
 				}
 			}
+			m.reload() // a tool may have changed the config: what follows names it as it is now
 		}
 		v.render()
 		return nil
@@ -156,14 +163,12 @@ func (v *chatView) update(m *model, msg tea.Msg) tea.Cmd {
 			v.entries = append(v.entries, chatEntry{who: "error", text: msg.err.Error()})
 		}
 		v.stopped = false
-		v.save()
 		m.reload() // the assistant may have changed config or policies
-		v.cfg = m.cfg
 		if msg.err == nil {
 			// Name every folder by its path, even when the model did not.
 			for i := len(v.entries) - 1; i >= 0 && v.entries[i].who != "you"; i-- {
 				if v.entries[i].who == "claude" {
-					v.entries[i].text = addPaths(v.cfg, v.entries[i].text)
+					v.entries[i].text = addPaths(v.conf(), v.entries[i].text)
 				}
 			}
 			v.offerSuggestions()
@@ -171,7 +176,8 @@ func (v *chatView) update(m *model, msg tea.Msg) tea.Cmd {
 		if v.changed {
 			m.scanForce, v.changed = true, false
 		}
-		v.render()
+		v.render() // the answer is complete: its labels are fixed now
+		v.save()
 		return nil
 	case tea.KeyMsg:
 		if v.picker != nil {
@@ -340,6 +346,12 @@ func (v *chatView) render() {
 		body := lipgloss.NewStyle().Width(width - 2).Render(text)
 		return marker + strings.ReplaceAll(style.Render(body), "\n", "\n  ")
 	}
+	lastAsk := 0 // where the answer in progress starts
+	for i, e := range v.entries {
+		if e.who == "you" {
+			lastAsk = i
+		}
+	}
 	for i, e := range v.entries {
 		switch e.who {
 		case "you":
@@ -355,10 +367,14 @@ func (v *chatView) render() {
 			}
 			b.WriteString(strings.Join(band, "\n") + "\n\n")
 		case "claude":
-			if e.kinds == nil {
-				v.entries[i].kinds = map[string]string{}
+			kinds := map[string]string{} // the answer in progress: labels as things are now
+			if !v.busy || i < lastAsk {
+				if e.kinds == nil {
+					v.entries[i].kinds = map[string]string{}
+				}
+				kinds = v.entries[i].kinds // a complete answer keeps the labels it had
 			}
-			b.WriteString(hang("● ", v.markupAs(e.text, v.entries[i].kinds), sText) + "\n\n")
+			b.WriteString(hang("● ", v.markupAs(e.text, kinds), sText) + "\n\n")
 		case "tool":
 			name, args, _ := strings.Cut(e.text, "(")
 			dot := sOK.Render("● ")
@@ -450,41 +466,115 @@ func (v *chatView) markup(text string) string { return v.markupAs(text, map[stri
 // kinds is judged now and kept there, so an answer keeps the labels it
 // had when it was given (a storage OFFLINE then stays OFFLINE in it).
 func (v *chatView) markupAs(text string, kinds map[string]string) string {
+	text = v.dropStorageWord(text)
 	var b strings.Builder
 	for i, part := range strings.Split(text, "`") {
 		if i%2 == 1 {
-			k, ok := kinds[part]
-			if !ok {
-				k = v.spanKind(part)
-				kinds[part] = k
-			}
-			b.WriteString(spanStyle(part, k))
+			writeName(&b, part, v.kindOf(part, kinds))
 			continue
 		}
 		for j, seg := range strings.Split(part, "**") {
-			if j%2 == 1 {
+			switch {
+			case j%2 == 1 && v.isName(seg):
+				writeName(&b, seg, v.kindOf(seg, kinds))
+			case j%2 == 1:
 				b.WriteString(sBold.Render(seg))
-			} else {
-				b.WriteString(seg)
+			default:
+				b.WriteString(v.labelNames(seg, kinds))
 			}
 		}
 	}
 	return b.String()
 }
 
+// dropStorageWord drops the word storage after a storage name ("the
+// `RED` storage"): its label already says storage.
+func (v *chatView) dropStorageWord(text string) string {
+	c := v.conf()
+	if c == nil {
+		return text
+	}
+	var alts []string
+	for _, n := range c.StorageNames() {
+		alts = append(alts, regexp.QuoteMeta(n))
+	}
+	if len(alts) == 0 {
+		return text
+	}
+	re := regexp.MustCompile("((?:`|\\*\\*)?(?:" + strings.Join(alts, "|") + ")(?:`|\\*\\*)?) storage\\b")
+	return re.ReplaceAllString(text, "$1")
+}
+
+// kindOf is spanKind, judged once per answer and kept in kinds.
+func (v *chatView) kindOf(s string, kinds map[string]string) string {
+	k, ok := kinds[s]
+	if !ok {
+		k = v.spanKind(s)
+		kinds[s] = k
+	}
+	return k
+}
+
+// isName reports a set or storage name.
+func (v *chatView) isName(s string) bool {
+	c := v.conf()
+	return c != nil && (c.Sets[s] != nil || c.Storages[s] != nil)
+}
+
+// labelNames draws the storage names in plain text, and set names after
+// the word set, as the rest of the dashboard does, whether or not the
+// answer put them in backticks. A name inside a path is left alone.
+func (v *chatView) labelNames(text string, kinds map[string]string) string {
+	c := v.conf()
+	if c == nil || text == "" {
+		return text
+	}
+	var alts []string
+	for _, n := range c.StorageNames() {
+		alts = append(alts, regexp.QuoteMeta(n))
+	}
+	for n := range c.Sets {
+		alts = append(alts, `[Ss]ets? `+regexp.QuoteMeta(n))
+	}
+	if len(alts) == 0 {
+		return text
+	}
+	sort.Slice(alts, func(i, j int) bool { return len(alts[i]) > len(alts[j]) }) // longest first
+	re := regexp.MustCompile(`(^|[^\w/.~-])(` + strings.Join(alts, "|") + `)($|[^\w/-])`)
+	var b strings.Builder
+	last := 0
+	for _, m := range re.FindAllStringSubmatchIndex(text, -1) {
+		word := text[m[4]:m[5]]
+		name := word
+		if i := strings.LastIndex(word, " "); i >= 0 && c.Storages[word] == nil {
+			b.WriteString(text[last:m[4]] + word[:i+1]) // "set " stays plain
+			name = word[i+1:]
+		} else {
+			b.WriteString(text[last:m[4]])
+		}
+		writeName(&b, name, v.kindOf(name, kinds))
+		last = m[5]
+	}
+	return b.String() + text[last:]
+}
+
 // spanKind says what a name in backticks is: a set, a storage (offline or
 // not), or a path a backup includes or leaves out.
 func (v *chatView) spanKind(s string) string {
+	c := v.conf()
 	switch {
-	case v.cfg != nil && v.cfg.Sets[s] != nil:
+	case c != nil && c.Sets[s] != nil:
 		return "set"
-	case v.cfg != nil && v.cfg.Storages[s] != nil:
-		if ok, _ := ops.Available(v.cfg, s); !ok {
+	case c != nil && c.Storages[s] != nil:
+		if ok, _ := ops.Available(c, s); !ok {
 			return "offline"
+		}
+		if c.Storages[s].OnDisk() {
+			return "connected"
 		}
 		return "storage"
 	}
-	switch ops.Classify(v.cfg, s) {
+	switch ops.Classify(c, s) {
 	case ops.Included:
 		return "included"
 	case ops.Excluded:
@@ -493,15 +583,29 @@ func (v *chatView) spanKind(s string) string {
 	return ""
 }
 
+// writeName draws a name after what b holds. A storage's label says the
+// word storage itself, so the one the answer wrote before it goes.
+func writeName(b *strings.Builder, name, kind string) {
+	if kind == "offline" || kind == "connected" || kind == "storage" {
+		before := b.String()
+		for _, w := range []string{"storage ", "Storage "} {
+			if strings.HasSuffix(before, w) {
+				b.Reset()
+				b.WriteString(strings.TrimSuffix(before, w))
+				break
+			}
+		}
+	}
+	b.WriteString(spanStyle(name, kind))
+}
+
 // spanStyle draws a name as Overview, Disks and Snapshots do.
 func spanStyle(s, kind string) string {
 	switch kind {
 	case "set":
 		return sKey.Render(s)
-	case "offline":
-		return offlineBadge() + " " + sBold.Render(s)
-	case "storage":
-		return sBold.Render(s)
+	case "offline", "connected", "storage":
+		return storageLabel(s, kind)
 	case "included":
 		return sOK.Render(s)
 	case "excluded":
@@ -560,7 +664,6 @@ const (
 // send puts the user's message in the chat and asks the assistant.
 func (v *chatView) send(m *model, text string) tea.Cmd {
 	v.entries = append(v.entries, chatEntry{who: "you", text: text})
-	v.cfg = m.cfg
 	v.busy, v.activity = true, "thinking…"
 	v.sentAt, v.stopped = time.Now(), false
 	v.render()
@@ -589,19 +692,22 @@ func (a *approvalMsg) view(width int) string {
 		q = "Do you want to do this?"
 	}
 	body += "\n\n" + q + "\n"
-	row := func(i int, text string) string {
-		if i == a.cursor {
-			return sAccent.Render("› "+fmt.Sprint(i+1)+". ") + sAccent.Bold(true).Render(text)
-		}
-		return "  " + sDim.Render(fmt.Sprint(i+1)+". ") + text
-	}
-	body += row(0, "Yes") + "\n"
+	body += choiceRow(0, a.cursor, "Yes") + "\n"
 	if a.cursor == 1 {
 		body += sAccent.Render("› 2. ") + "No, " + a.note.View()
 	} else {
-		body += row(1, "No, and tell backup-code what to do differently") + sDim.Render(" (esc)")
+		body += choiceRow(1, a.cursor, "No, and tell backup-code what to do differently") + sDim.Render(" (esc)")
 	}
 	return sApprove.Width(width).Render(body)
+}
+
+// choiceRow draws option i of a numbered choice, highlighted when it is
+// the one selected.
+func choiceRow(i, cursor int, text string) string {
+	if i == cursor {
+		return sAccent.Render("› "+fmt.Sprint(i+1)+". ") + sAccent.Bold(true).Render(text)
+	}
+	return "  " + sDim.Render(fmt.Sprint(i+1)+". ") + text
 }
 
 // diffCounts counts the added and removed lines of a unified diff.

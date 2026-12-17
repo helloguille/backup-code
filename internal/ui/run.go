@@ -28,7 +28,7 @@ var program *tea.Program
 // Run starts the dashboard.
 func Run(ctx context.Context) error { return run(ctx, -1) }
 
-// RunDisks opens the dashboard on the Disks tab (backup-code volume).
+// RunDisks opens the dashboard on the Disks tab (backup-code disk).
 func RunDisks(ctx context.Context) error { return run(ctx, tabDisks) }
 
 func run(ctx context.Context, tab int) error {
@@ -65,7 +65,7 @@ var tabNames = []string{"Overview", "Plan", "Snapshots", "Disks", "Log", "Assist
 func tabKey(t int) string { return fmt.Sprint(t + 1) }
 
 type model struct {
-	start   tea.Cmd  // what opening the first tab asked for (backup-code volume opens on Disks)
+	start   tea.Cmd  // what opening the first tab asked for (backup-code disk opens on Disks)
 	confirm *confirm // a yes/no question waiting in the footer
 
 	ctx    context.Context
@@ -80,13 +80,15 @@ type model struct {
 	snaps  snapsView
 	chat   chatView
 
-	spin   spinner.Model
-	queue  []assistant.Job
-	job    *runningJob
-	joblog []string
-	logs   logView
-	flash  string
-	disks  *diskTab // the Disks tab
+	spin  spinner.Model
+	queue []assistant.Job
+	// waiting: the assistant's start_job calls, each told when its job ends
+	waiting map[assistant.Job][]chan assistant.JobDone
+	job     *runningJob
+	joblog  []string
+	logs    logView
+	flash   string
+	disks   *diskTab // the Disks tab
 
 	scans     map[string]*setScan // what each set would back up now
 	scanGen   int
@@ -114,7 +116,11 @@ type (
 		msg string
 		ask *confirm // a question to ask once it is done
 	}
-	queueJobMsg assistant.Job
+	// queueJobMsg is a job the assistant started; its end is sent on done.
+	queueJobMsg struct {
+		job  assistant.Job
+		done chan assistant.JobDone
+	}
 )
 
 func newModel(ctx context.Context) *model {
@@ -127,6 +133,7 @@ func newModel(ctx context.Context) *model {
 		}
 	}
 	m.chat = newChat(ctx)
+	m.chat.conf = func() *cfg.Config { return m.cfg }
 	m.plan = newPlanView()
 	if m.cfgErr != nil {
 		m.tab = tabAssistant // no config yet: start where help is
@@ -246,8 +253,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.reload()
 		return m, nil
 	case queueJobMsg:
-		m.queue = append(m.queue, assistant.Job(msg))
-		m.flash = "queued " + jobLabel(assistant.Job(msg))
+		m.enqueue(msg.job)
+		if m.waiting == nil {
+			m.waiting = map[assistant.Job][]chan assistant.JobDone{}
+		}
+		m.waiting[msg.job] = append(m.waiting[msg.job], msg.done)
 		return m, nil
 	case jobLogMsg:
 		ops.Journal("dashboard", "%s", string(msg))
@@ -266,6 +276,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.joblog = append(m.joblog, time.Now().Format("15:04:05 ")+line)
 		ops.Journal("dashboard", "%s", line)
+		for _, ch := range m.waiting[msg.job] { // the assistant waits for it
+			d := assistant.JobDone{Summary: msg.msg}
+			if msg.err != nil {
+				d.Err = msg.err.Error()
+			}
+			ch <- d
+		}
+		delete(m.waiting, msg.job)
 		m.logs.dirty = true
 		m.flash = line
 		m.job = nil
@@ -284,6 +302,16 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.disks.update(msg)
 		}
 		return m, nil
+	case diskDoneMsg:
+		if m.disks == nil {
+			return m, nil
+		}
+		c := m.disks.update(msg)
+		if m.disks.changed != "" {
+			m.reload()
+			m.flash, m.disks.changed = m.disks.changed, ""
+		}
+		return m, c
 	case tea.KeyMsg:
 		m.flash = "" // footer notices last until the next key
 		if q := m.confirm; q != nil {
@@ -348,7 +376,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *model) globalKey(k tea.KeyMsg) (tea.Cmd, bool) {
 	typing := m.tab == tabAssistant && m.chat.typing() || // keys are text there:
 		m.tab == tabPlan && m.plan.editing || // only ctrl+c and shift+tab get past
-		m.tab == tabDisks && m.disks != nil && (m.disks.step == stepForm || m.disks.renaming != "")
+		m.tab == tabDisks && m.disks != nil && (m.disks.step == stepForm || m.disks.renaming != "" || m.disks.setup != nil)
 	switch k.String() {
 	case "ctrl+c":
 		if m.job != nil {

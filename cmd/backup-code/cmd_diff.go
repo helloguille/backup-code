@@ -20,11 +20,12 @@ import (
 func init() {
 	var set string
 	cmd := &cobra.Command{
-		Use:   "diff [storage] [from to]",
+		Use:   "diff [storage] [from] [to]",
 		Short: "Show what changed between two snapshots",
-		Long: `Show what changed between two snapshots. Snapshots are ID prefixes or
-latest, latest~1, … within --set. Whatever is not given is asked for:
-the storage, the set, then the snapshot to compare from and the one to compare to.`,
+		Long:  "Lists the files added, changed and removed. Whatever you leave out is asked for.",
+		Example: `backup-code diff  # asks for everything
+backup-code diff {storage} --set {set}  # asks for the two snapshots
+backup-code diff {storage} latest~1 latest --set {set}  # the last backup's changes`,
 		Args: needArgs(0, 3),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := loadConfig()
@@ -79,7 +80,7 @@ the storage, the set, then the snapshot to compare from and the one to compare t
 			return printDiff(cmd.Context(), repo, a, b)
 		},
 	}
-	cmd.Flags().StringVar(&set, "set", "", "set for latest / latest~N, or to skip choosing it")
+	cmd.Flags().StringVar(&set, "set", "", "the `set` that latest and latest~N refer to")
 	root.AddCommand(cmd)
 }
 
@@ -202,8 +203,8 @@ func storageWhere(c *cfg.Config, name string) string {
 		return ""
 	}
 	switch {
-	case s.Volume != "":
-		return "(disk " + s.Volume + ")"
+	case s.OnDisk():
+		return "(disk)"
 	case s.Bucket != "":
 		return "(" + s.Type + " " + s.Bucket + ")"
 	case s.Host != "":

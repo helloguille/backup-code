@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -32,6 +33,13 @@ type Job struct {
 	Kind    string `json:"kind"` // backup | check | prune
 	Set     string `json:"set,omitempty"`
 	Storage string `json:"storage"`
+}
+
+// JobDone is how a job ended: Err is empty when it succeeded, and Summary
+// says what it did ("891 files, 96.2 MiB").
+type JobDone struct {
+	Err     string
+	Summary string
 }
 
 // Hooks connect the assistant to its front end.
@@ -79,8 +87,9 @@ type Hooks struct {
 	// Ask shows a question with options to tick and blocks until the user
 	// answers; ok is false when the user dismissed it.
 	Ask func(Question) (ans Answer, ok bool)
-	// StartJob queues a job; nil means jobs cannot be started from here.
-	StartJob func(Job) error
+	// StartJob queues a job and gives the channel its end is sent on; nil
+	// means jobs cannot be started from here.
+	StartJob func(Job) (<-chan JobDone, error)
 	// Activity reports what the assistant is doing ("reading status…").
 	Activity func(string)
 	// Step reports each piece of the answer as it happens: text, a tool
@@ -218,10 +227,14 @@ func (a *Assistant) Ask(ctx context.Context, text string) (string, error) {
 	}
 
 	blocks := []anthropic.BetaContentBlockParamUnion{anthropic.NewBetaTextBlock(text), anthropic.NewBetaTextBlock(contextNote())}
-	if note := a.dashboardNote(c); note != "" {
+	for _, note := range a.dashboardNotes(c) {
 		// What the user sees on screen right now, so answers match it without
-		// a slow rescan. Sent with the question, so the history stays as sent.
-		blocks = append(blocks, anthropic.NewBetaTextBlock(note))
+		// a slow rescan: each part only when it changed since this
+		// conversation last got it, since every request sends the whole
+		// history again. Sent with the question, so the history stays as sent.
+		if note != a.lastNote(note[:strings.Index(note, ">")+1]) {
+			blocks = append(blocks, anthropic.NewBetaTextBlock(note))
+		}
 	}
 	a.history = append(a.history, anthropic.NewBetaUserMessage(blocks...))
 	var answer strings.Builder
@@ -320,8 +333,8 @@ func explain(err error) error {
 const systemPrompt = `You are the assistant inside backup-code, a command-line backup tool on the user's
 computer (macOS, Linux or Windows; each question says which, in <context>).
 backup-code backs up named sets of folders to storages (local disk, SFTP, Google Cloud
-Storage, S3-compatible). Everything stored is deduplicated, and encrypted
-unless a set says "encryption": "none".
+Storage, S3-compatible). Everything stored is deduplicated, and encrypted on
+storages set up with a password.
 
 Your job: help the user back up the information this system can reach: its
 hard disks and folders, external drives, and cloud accounts synced to it.
@@ -356,12 +369,14 @@ How backup-code works
   "global_exclude": [patterns], "assistant": {"model", "effort"}}
   "policies": true|false (top level, default true) turns reading .backup.json
   files on or off; a set's own "policies" overrides it for that set.
-  "volumes": {name: {"uuid", "label", "backup_media"?, "note"?}} registers external disks by UUID
-  (backup-code finds them wherever they mount, never uses a same-named other disk).
-  storage types: local {path} or local {volume, path inside the disk}; sftp {host: "user@host[:port]", path, identity?};
+  "skip_disks": {name: {"uuid", "note"?}} lists disks that hold backups or archives:
+  never backed up, never offered as new disks.
+  storage types: disk {uuid, note?} on an external disk, found by UUID wherever it
+  mounts (its "path" defaults to the folder backup-code: leave it out, and never copy
+  an older "path": "bak"); local {path}; sftp {host: "user@host[:port]", path, identity?};
   gcs {bucket, prefix?}; s3 {endpoint, bucket, prefix?, region?, profile?,
   access_key_env?, secret_key_env?}.
-  set: {"include": [folders, ~ allowed], "exclude": [patterns], "encryption"?: "none",
+  set: {"include": [folders, ~ allowed], "exclude": [patterns], "requires_encrypted"?: true,
   "targets": {storage: {"schedule": hourly|daily|weekly|monthly|yearly|manual|"12h",
   "keep": N | {"last","hourly","daily","weekly","monthly","yearly"}}}}
 - Exclude patterns follow .gitignore exactly, with the include root (or the
@@ -385,16 +400,15 @@ How backup-code works
   inside it); prefer the config for rules across sets.
 - External disks are usually backup media, not sources: they hold archives,
   photo libraries, exports or other backups. Never suggest backing up an
-  external disk, or folders on one, unless the user asks. A volume with
-  "backup_media": true is exactly that: never propose it as a source. If an
-  unregistered external disk comes up, ask what it holds and offer to mark it
-  as backup media ({"uuid", "label", "backup_media": true, "note"} under
-  "volumes", no storage) or to use it as a backup-code storage.
-- Write set and storage names in backticks, after the word: set ` + "`personal`" + `,
-  storage ` + "`Archive`" + `. The dashboard draws them as everywhere else,
-  and puts the OFFLINE badge before a storage that cannot be reached, so do
-  not write "offline", "the disk is missing" or "waiting for disk" yourself.
-  A storage on a disk has the disk's name: say storage, not disk.
+  external disk, or folders on one, unless the user asks. A skip disk is
+  exactly that: never propose it as a source. If an unknown external disk
+  comes up, ask what it holds and offer to add it to "skip_disks" or to use
+  it as a disk storage.
+- Write set and storage names in backticks: set ` + "`personal`" + `, storage
+  ` + "`Archive`" + `. The dashboard draws each as everywhere else, with its badge
+  (CONNECTED for a plugged-in disk, OFFLINE for a storage it cannot reach), so
+  do not write "offline", "plugged in", "the disk is missing" or "waiting for
+  disk" yourself. A storage on a disk has the disk's name: say storage, not disk.
 - Each set → storage has a State (get_status, and the list sent with each
   question): OK, DUE, WARN, FAILED, SETUP, OFFLINE, NEVER RUN or MIGRATE,
   the badge the dashboard shows. Use that word, in capitals, as it does.
@@ -405,29 +419,28 @@ How backup-code works
   A storage alone on a disk always carries the disk's name: renaming it
   renames the disk (the user does it: n in Disks, or
   backup-code storage rename <old> <new>), and a disk renamed in Finder is followed.
-- Prefer volume-based local storages for external disks. To register one,
-  use list_volumes to get the UUID of the mounted disk, then update_config. A
-  backup to an unplugged disk waits until it is connected.
-- Encryption is chosen per set. Encrypted (the default) sets go to the
-  storage's password repository; it must be initialised once with
-  "backup-code init <storage>" in a terminal (it asks for the password). You never
-  see or handle passwords; tell the user to run that command when needed.
-  A set with "encryption": "none" goes to a second repository on the same
-  storage with no password: same snapshots, history, keep rules, restore and
-  checks, created by its first backup, so no backup-code init and you can set it up
-  completely. On a disk or local folder backup-code also keeps a readable copy of its
-  latest snapshot as plain files (<storage folder>-latest/<set>/), openable in
-  Finder without backup-code; older versions only through backup-code. Trade-off, say it in
-  one line before applying: whoever has the disk, or the cloud provider, can
-  read it. Suggest it for things the user wants to open straight from the disk
-  (photos, documents) on a disk kept at home; keep encryption for anything that
-  leaves the house, cloud storage, and sensitive data (keys, finances, ids).
-- Changing a set's encryption leaves its existing snapshots in the other
-  repository: its backups wait ("needs migration" in get_status) until the
-  user runs "backup-code migrate <set>" in a terminal or presses M in Overview. It
-  copies them with their dates, checks them, then asks before removing the
-  old ones. You do not run it; tell the user, and mention it before changing
-  the encryption of a set that already has backups.
+- For an external disk, add a disk storage named after it: list_disks gives
+  the UUID of the plugged-in disk, then update_config. A backup to an
+  unplugged disk waits until it is plugged in.
+- Encryption is a storage's, chosen when the user sets it up with
+  "backup-code init <storage>" in a terminal, or i in the Disks tab for a disk:
+  encrypted (with a password) or not. The config then says "encrypted": true or
+  false on the storage; never write or change that key yourself. Until it is set
+  up, a storage shows SETUP. You never see or handle passwords; tell the user to
+  run that command when needed.
+  Every set going to a storage follows it. A set with "requires_encrypted": true
+  cannot go to a storage with "encrypted": false (the config does not validate).
+  Suggest it for sensitive data (keys, finances, ids, config with secrets), and
+  suggest an encrypted storage for anything that leaves the house and for cloud.
+  On an unencrypted disk or local folder backup-code also keeps a readable copy of
+  each set's latest snapshot as plain files (<storage folder>-latest/<set>/),
+  openable in Finder without backup-code; older versions only through backup-code.
+  Trade-off: whoever has the disk, or the cloud provider, can read it.
+- A storage set up again the other way leaves its existing snapshots in the
+  other repository: backups there wait ("needs migration" in get_status) until
+  the user runs "backup-code migrate <set>" in a terminal or presses M in
+  Overview. It copies them with their dates, checks them, then asks before
+  removing the old ones. You do not run it; tell the user.
 - Scheduled backups only happen when backup-code's hourly job is installed and
   running (see <automatic_backups>). Whenever you talk about when something
   is backed up next, or about schedules, say whether it is running. If it is
@@ -467,8 +480,13 @@ How to work
 - To change anything, call update_config or write_policy with the complete new
   content; the user sees a diff and approves or declines. Keep changes minimal
   and say in one line what each does. If declined, ask what they want instead.
-- start_job queues a backup, check or prune, also after approval. The user is
-  already in the dashboard (backup-code's screen, with tabs 1 Overview, 2 Plan (the
+- start_job queues a backup, check or prune after approval, and returns only
+  when it has finished, with its result: then tell the user how it went in a
+  line or two (what was backed up, or what failed and what to do). If the user
+  stopped waiting, the job goes on: say where to follow it.
+- eject_disk ejects a registered disk after approval, when the user wants to
+  unplug it (also e in the Disks tab, or backup-code disk eject <name>).
+- The user is already in the dashboard (backup-code's screen, with tabs 1 Overview, 2 Plan (the
   config file in an editor; ctrl+s saves), 3 Snapshots, 4 Disks, 5 Log
   (everything backup-code did: hourly job, commands, dashboard), 6 Assistant, where you are; a folder's .backup.json is edited from its
   path report in Overview, key p); never say "open the dashboard".
@@ -485,13 +503,13 @@ How to work
   includes it and red if it is left out (green does not mean a backup ran). Write paths as ~/…, absolute, or relative to
   an include folder or its parent. Keep commands in backticks too.`
 
-// dashboardNote tells Claude, with every question, which backups have
-// actually run, and what the dashboard's scans say each set would contain.
-// The two differ: a folder a set includes is not backed up until a backup
-// of that set has succeeded.
-func (a *Assistant) dashboardNote(c *cfg.Config) string {
+// dashboardNotes tell Claude which backups have actually run, and what
+// the dashboard's scans say each set would contain. The two differ: a
+// folder a set includes is not backed up until a backup of that set has
+// succeeded. Each note starts with its own tag.
+func (a *Assistant) dashboardNotes(c *cfg.Config) []string {
 	if c == nil {
-		return ""
+		return nil
 	}
 	var b strings.Builder
 	b.WriteString("<backups_run>Which backups have actually completed, per set → storage:\n")
@@ -515,8 +533,8 @@ func (a *Assistant) dashboardNote(c *cfg.Config) string {
 		b.WriteString(line + "\n")
 	}
 	b.WriteString("</backups_run>\n")
-	b.WriteString("<reminder>Give the full path (~/…) of every folder, file or project you mention, every time.</reminder>\n")
 	b.WriteString(automaticNote(sched.Get(), time.Now()))
+	notes := []string{b.String()}
 
 	if a.hooks.Scan != nil {
 		scans := map[string]any{}
@@ -527,13 +545,39 @@ func (a *Assistant) dashboardNote(c *cfg.Config) string {
 		}
 		if len(scans) > 0 {
 			j, _ := json.Marshal(scans)
-			b.WriteString("\n<dashboard_scan>What each set WOULD contain if backed up now (a preview, not a backup): " +
-				"top folders, biggest excluded paths with the rule that excludes them. " +
-				"Use it instead of preview_set unless you need more detail or the user changed something since.\n" +
-				string(j) + "</dashboard_scan>")
+			notes = append(notes, "<dashboard_scan>What each set WOULD contain if backed up now (a preview, not a backup): "+
+				"top folders, biggest excluded paths with the rule that excludes them. "+
+				"Use it instead of preview_set unless you need more detail or the user changed something since.\n"+
+				scanTime.ReplaceAllString(string(j), "")+"</dashboard_scan>")
 		}
 	}
-	return b.String()
+	return notes
+}
+
+// scanTime is left out of the scan note: a rescan that found the same
+// files is no news, and the note is sent again only when it changes.
+var scanTime = regexp.MustCompile(`,?"scanned_at":"[^"]*"`)
+
+// lastNote is the last note starting with tag this conversation was sent
+// ("" if none: then it goes with the next question).
+func (a *Assistant) lastNote(tag string) string {
+	for i := len(a.history) - 1; i >= 0; i-- {
+		var m struct { // as sent: restored messages are raw JSON
+			Role    string `json:"role"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		}
+		if j, err := json.Marshal(a.history[i]); err != nil || json.Unmarshal(j, &m) != nil || m.Role != "user" {
+			continue
+		}
+		for _, b := range m.Content {
+			if strings.HasPrefix(b.Text, tag) {
+				return b.Text
+			}
+		}
+	}
+	return ""
 }
 
 // hasFallbacks reports whether the API offers server-side refusal fallbacks
@@ -553,8 +597,17 @@ func hasFallbacks(model string) bool {
 func contextNote() string {
 	now := time.Now()
 	zone, _ := now.Zone()
-	return fmt.Sprintf("<context>Now: %s %s. System: %s on %s.</context>",
-		now.Format("Monday 2006-01-02 15:04"), zone, sys.Name(), runtime.GOARCH)
+	return fmt.Sprintf("<context>Now: %s %s. System: %s on %s. Your tools now: %s; "+
+		"they can differ from earlier in this conversation (backup-code was updated): trust this list.</context>",
+		now.Format("Monday 2006-01-02 15:04"), zone, sys.Name(), runtime.GOARCH, strings.Join(toolNames(), ", "))
+}
+
+func toolNames() []string {
+	var out []string
+	for _, t := range tools {
+		out = append(out, t.name)
+	}
+	return out
 }
 
 // automaticNote tells Claude whether scheduled backups actually run.

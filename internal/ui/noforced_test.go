@@ -13,7 +13,7 @@ func TestNoForcedQuestion(t *testing.T) {
 	}
 	c, _ := cfg.Load()
 	v := &chatView{offered: map[string]bool{}}
-	v.cfg = c
+	v.conf = func() *cfg.Config { return c }
 	answer := "Your Shop files are backed up to the `archive` storage. That storage is on the external disk labelled `/Volumes/Archive`, in a folder named `backup-code`. It lives in `~/Downloads` too."
 	if got := v.suggestions(answer); len(got) != 0 {
 		t.Fatalf("a factual answer offered %v", got)

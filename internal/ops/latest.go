@@ -16,7 +16,7 @@ import (
 
 const latestReadme = `Readable copies made by backup-code.
 
-Each folder here is the latest backup of one set whose encryption is "none",
+Each folder here is the latest backup of one set on this unencrypted storage,
 as plain files: open them with any program. Older versions are in the
 repository next to this folder; browse or restore them with backup-code (Snapshots
 tab, or backup-code restore). This folder is rebuilt from the repository after every
@@ -27,10 +27,10 @@ backup, so changes made here are overwritten.
 // storage keeps none (only disks and local folders do).
 func LatestDir(c *cfg.Config, stName, set string) (string, error) {
 	st, err := storage(c, stName)
-	if err != nil || st.Type != "local" {
+	if err != nil || !st.IsFolder() {
 		return "", err
 	}
-	root, err := LocalPath(c, st.LatestVariant())
+	root, err := LocalPath(st.LatestVariant())
 	if err != nil {
 		return "", err
 	}
@@ -196,10 +196,10 @@ func pruneOutside(dir, rel string, labels map[string]bool) error {
 }
 
 // NeedsMigration reports whether a set's snapshots on a storage are in the
-// other repository than its encryption now says: the last backup went to
-// one, and the config changed since.
-func NeedsMigration(c *cfg.Config, set string, run *cfg.RunState) bool {
-	return run != nil && !run.LastSuccess.IsZero() && run.Open != c.Sets[set].Open()
+// other repository than the storage's encryption now says: the last backup
+// went to one, and the storage was set up again the other way since.
+func NeedsMigration(c *cfg.Config, storage string, run *cfg.RunState) bool {
+	return run != nil && !run.LastSuccess.IsZero() && run.Open != c.Storages[storage].Open()
 }
 
 func kindWord(open bool) string {

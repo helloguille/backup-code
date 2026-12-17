@@ -22,15 +22,12 @@ var version = "0.1.0"
 
 var root = &cobra.Command{
 	Use:   cfg.Name,
-	Short: "Encrypted, deduplicated backups of folder sets to many storages",
-	Long: cfg.Name + ` backs up named sets of folders to one or more storages, each on its own
-schedule, keeping files encrypted (XChaCha20-Poly1305) and deduplicated
-(content-defined chunking). Folders can carry a .backup.json policy.
+	Short: "Claude Code for backups",
+	Long: cfg.Name + ` keeps a declarative backup plan true: named sets of folders go to
+disks, servers and cloud buckets on their own schedules, deduplicated,
+verified and, set by set, encrypted.
 
-Run without arguments to open the dashboard, with the assistant built in.
-
-Config:   ` + cfg.Path() + `
-State:    ` + cfg.StateDir(),
+Run it without a command to open the dashboard, with the assistant built in.`,
 	Version:       version,
 	SilenceUsage:  true,
 	SilenceErrors: true,
@@ -49,7 +46,7 @@ func main() {
 		}
 	}
 	if err := root.ExecuteContext(ctx); err != nil {
-		fmt.Fprintln(os.Stderr, cfg.Name+":", err)
+		printError(err)
 		os.Exit(1)
 	}
 }

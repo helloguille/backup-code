@@ -14,8 +14,10 @@ func init() {
 	var set string
 	snapshots := &cobra.Command{
 		Use:   "snapshots <storage>",
-		Short: "List snapshots on a storage",
-		Args:  needArgs(1, 1),
+		Short: "List the snapshots on a storage",
+		Example: `backup-code snapshots {storage}
+backup-code snapshots {storage} --set {set}`,
+		Args: needArgs(1, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := loadConfig()
 			if err != nil {
@@ -44,7 +46,7 @@ func init() {
 			return w.Flush()
 		},
 	}
-	snapshots.Flags().StringVar(&set, "set", "", "only this set")
+	snapshots.Flags().StringVar(&set, "set", "", "only this `set`")
 
 	root.AddCommand(snapshots)
 }

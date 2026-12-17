@@ -28,7 +28,7 @@ type RunState struct {
 	Warnings     int       `json:"warnings,omitempty"`
 	Duration     string    `json:"duration,omitempty"`
 	// Open: the last backup went to the no-password repository. When the
-	// set's encryption changes, the snapshots are in the other one until
+	// storage's encryption changes, the snapshots are in the other one until
 	// they are migrated (backup-code migrate).
 	Open bool `json:"open,omitempty"`
 }
@@ -196,7 +196,18 @@ var (
 	hasCache = map[string]hasEntry{}
 )
 
-// StorePassword saves a storage's password in the Keychain.
+// PasswordProblem says what is wrong with a new password typed twice, or nil.
+func PasswordProblem(pw, again string) error {
+	switch {
+	case pw != again:
+		return errors.New("the two passwords differ")
+	case len(pw) < 10:
+		return errors.New("use at least 10 characters")
+	}
+	return nil
+}
+
+// StorePassword saves a storage's password in the keyring.
 func StorePassword(storage, password string) error {
 	hasMu.Lock()
 	delete(hasCache, storage)

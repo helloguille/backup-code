@@ -47,7 +47,7 @@ var tools = []tool{
 	{"disk_usage", "Sizes of the immediate sub-folders and files of a folder, largest first. Use it to find what is big before suggesting excludes.",
 		map[string]any{"path": str("Folder, ~ allowed")}, []string{"path"}},
 	{"find_sources", "Everything this computer can reach that may hold the user's information: home folders, cloud accounts synced here (iCloud Drive, Google Drive, Dropbox, OneDrive; with local size and online-only files), and external disks with their role. Each says whether a set includes it. Start here when asked what to back up.", nil, nil},
-	{"list_volumes", "Registered disks (connected or not, free space) and other mounted external disks with their UUIDs.", nil, nil},
+	{"list_disks", "The disks backup-code knows (disk storages and skip disks, plugged in or not, free space) and the other plugged-in external disks with their UUIDs.", nil, nil},
 	{"list_policies", "Find every .backup.json under the configured sets.", nil, nil},
 	{"read_policy", "Read the .backup.json of one folder.",
 		map[string]any{"dir": str("Folder, ~ allowed")}, []string{"dir"}},
@@ -69,6 +69,8 @@ var tools = []tool{
 	{"start_job", "Queue a job in the dashboard after the user approves: a backup of a set to a storage, a check of a storage (structure, 5% data read, 10 files compared), or a prune (apply keep rules, delete unused data).",
 		map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"backup", "check", "prune"}},
 			"set": str("Set (backup only)"), "storage": str("Storage name")}, []string{"kind", "storage"}},
+	{"eject_disk", "Eject a plugged-in disk the user registered (a disk storage or a skip disk) so it can be unplugged, after the user approves. Refused while a backup is writing to it.",
+		map[string]any{"disk": str("The disk's name, as list_disks gives it")}, []string{"disk"}},
 }
 
 func str(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
@@ -103,6 +105,7 @@ func (a *Assistant) runTool(ctx context.Context, c *cfg.Config, name string, raw
 		Dir     string          `json:"dir"`
 		Kind    string          `json:"kind"`
 		Delete  bool            `json:"delete"`
+		Disk    string          `json:"disk"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return "invalid tool input: " + err.Error(), true
@@ -119,6 +122,7 @@ func (a *Assistant) runTool(ctx context.Context, c *cfg.Config, name string, raw
 		return "there is no config yet at " + cfg.Path() + "; propose one with update_config", true
 	}
 	a.hooks.Activity(activityLine(name, in.Set, in.Storage, in.Path+in.Dir))
+	outer := ctx
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 
@@ -155,25 +159,28 @@ func (a *Assistant) runTool(ctx context.Context, c *cfg.Config, name string, raw
 		out = ops.FindPolicies(ctx, c)
 	case "find_sources":
 		out = findSources(ctx, c)
-	case "list_volumes":
-		reg := map[string]any{}
-		for _, n := range c.VolumeNames() {
-			v := c.Volumes[n]
-			in, ok := volume.Find(v.UUID)
-			reg[n] = map[string]any{"label": v.Label, "uuid": v.UUID, "connected": ok, "mount": in.Mount, "free": ops.HumanBytes(in.Free),
-				"backup_media": v.BackupMedia, "note": v.Note}
+	case "list_disks":
+		known := map[string]any{}
+		disk := func(name, kind, uuid, note string) {
+			in, ok := volume.Find(uuid)
+			known[name] = map[string]any{"kind": kind, "uuid": uuid, "plugged_in": ok, "mount": in.Mount,
+				"free": ops.HumanBytes(in.Free), "note": note}
+		}
+		for n, st := range c.Storages {
+			if st.OnDisk() {
+				disk(n, "storage", st.UUID, st.Note)
+			}
+		}
+		for n, d := range c.SkipDisks {
+			disk(n, "skip disk: holds backups or archives, never backed up", d.UUID, d.Note)
 		}
 		var other []volume.Info
 		for _, in := range volume.Mounted() {
-			known := false
-			for _, v := range c.Volumes {
-				known = known || strings.EqualFold(v.UUID, in.UUID)
-			}
-			if in.External && !known {
+			if in.External && len(c.StoragesOn(in.UUID)) == 0 && c.SkipDiskOf(in.UUID) == "" {
 				other = append(other, in)
 			}
 		}
-		out = map[string]any{"registered": reg, "unregistered_external": other}
+		out = map[string]any{"known": known, "unknown_external": other}
 	case "read_policy":
 		var p *cfg.Policy
 		p, err = cfg.LoadPolicy(cfg.ExpandHome(in.Dir))
@@ -183,8 +190,10 @@ func (a *Assistant) runTool(ctx context.Context, c *cfg.Config, name string, raw
 		out = p
 	case "write_policy":
 		return a.writePolicy(cfg.ExpandHome(in.Dir), in.Policy, in.Delete, in.Summary)
-	case "start_job":
-		return a.startJob(c, Job{Kind: in.Kind, Set: in.Set, Storage: in.Storage})
+	case "eject_disk":
+		return a.ejectDisk(c, in.Disk)
+	case "start_job": // waits for the job, as long as it takes: not under the timeout
+		return a.startJob(outer, c, Job{Kind: in.Kind, Set: in.Set, Storage: in.Storage})
 	default:
 		return "unknown tool " + name, true
 	}
@@ -219,6 +228,11 @@ func (a *Assistant) updateConfig(raw json.RawMessage, summary string) (string, b
 		a.read = nil
 		return "the config file changed since you last read it (renamed in the dashboard, edited in Plan, or not read yet in this conversation). Call get_config, then propose the change again from what it returns", true
 	}
+	if cur, err := cfg.Parse(oldText); err == nil {
+		if why := encryptionChanged(cur, next); why != "" {
+			return why, true
+		}
+	}
 	d := unified(string(oldText), string(newText), "config.json")
 	if d == "" {
 		return "no change", false
@@ -233,7 +247,25 @@ func (a *Assistant) updateConfig(raw json.RawMessage, summary string) (string, b
 	saved, _ := os.ReadFile(cfg.Path())
 	text := string(saved)
 	a.read = &text
-	return "Saved. Note: new storages still need `backup-code init <storage>` in a terminal.", false
+	return "Saved. Note: new storages still need setting up: `backup-code init <storage>` in a terminal, or i in the Disks tab for a disk.", false
+}
+
+// encryptionChanged says why a proposed config may not be saved when it
+// changes a storage's "encrypted": only setting the storage up does
+// (backup-code init, or i in Disks), with the user typing the choice.
+func encryptionChanged(cur, next *cfg.Config) string {
+	for name, st := range next.Storages {
+		old := cur.Storages[name]
+		var was *bool
+		if old != nil {
+			was = old.Encrypted
+		}
+		if (was == nil) != (st.Encrypted == nil) || was != nil && *was != *st.Encrypted {
+			return "storage " + name + `: "encrypted" is set only by setting the storage up (backup-code init ` + name +
+				", or i in the Disks tab); leave it as it is and tell the user"
+		}
+	}
+	return ""
 }
 
 func (a *Assistant) writePolicy(dir string, raw json.RawMessage, del bool, summary string) (string, bool) {
@@ -274,7 +306,7 @@ func (a *Assistant) writePolicy(dir string, raw json.RawMessage, del bool, summa
 	return "Saved.", false
 }
 
-func (a *Assistant) startJob(c *cfg.Config, j Job) (string, bool) {
+func (a *Assistant) startJob(ctx context.Context, c *cfg.Config, j Job) (string, bool) {
 	if a.hooks.StartJob == nil {
 		return "jobs can only be started from the dashboard (run `backup-code`); tell the user the command instead", true
 	}
@@ -294,10 +326,32 @@ func (a *Assistant) startJob(c *cfg.Config, j Job) (string, bool) {
 		Question: "Do you want to start this " + j.Kind + " now?"}); !dec.Yes {
 		return declined(dec), false
 	}
-	if err := a.hooks.StartJob(j); err != nil {
+	done, err := a.hooks.StartJob(j)
+	if err != nil {
 		return err.Error(), true
 	}
-	return "Queued. Jobs run one at a time. Tell the user: live progress is the bar at the bottom of the screen (on every tab); press 1 for the Overview tab, where each set shows its last good backup once it finishes.", false
+	a.hooks.Activity("waiting for the " + j.Kind + " to finish…")
+	select {
+	case d := <-done:
+		if d.Err != "" {
+			return "The " + what + " failed: " + d.Err, true
+		}
+		return "The " + what + " finished: " + d.Summary + ". get_status has the details.", false
+	case <-ctx.Done():
+		return "The user stopped waiting; the " + what + " goes on in the dashboard: progress is the bar at the bottom of the screen, the result in Overview (1).", false
+	}
+}
+
+func (a *Assistant) ejectDisk(c *cfg.Config, name string) (string, bool) {
+	if dec := a.hooks.Approve(Approval{Title: "Eject disk " + name,
+		Question: "Do you want to eject " + name + " now?"}); !dec.Yes {
+		return declined(dec), false
+	}
+	if err := ops.EjectDisk(c, name); err != nil {
+		return err.Error(), true
+	}
+	ops.Journal("assistant", "disk %s ejected", name)
+	return "Ejected: " + name + " can be unplugged.", false
 }
 
 func unified(a, b, name string) string {
@@ -356,7 +410,7 @@ func statusRows(c *cfg.Config) ([]statusRow, error) {
 		if r.State == ops.StateMigrate {
 			r.Why += ": the user runs backup-code migrate " + p.Set + " " + p.Storage + " (or M in Overview)"
 		}
-		if r.Unencrypted = c.Sets[p.Set].Open(); r.Unencrypted {
+		if r.Unencrypted = c.Storages[p.Storage].Open(); r.Unencrypted {
 			if dir, err := ops.LatestDir(c, p.Storage, p.Set); err == nil {
 				r.ReadableCopy = dir
 			}
@@ -387,7 +441,7 @@ func statusRows(c *cfg.Config) ([]statusRow, error) {
 				r.ExpectedStart = at.Local().Format("Mon 2006-01-02 15:04") + " (first hourly check after it is due"
 				if r.State == ops.StateOffline {
 					r.ExpectedStart += "; only if the storage is reachable then"
-				} else if c.Storages[p.Storage] != nil && c.Storages[p.Storage].Volume != "" {
+				} else if c.Storages[p.Storage].OnDisk() {
 					r.ExpectedStart += "; only if the disk is connected then, otherwise at the first check after it is"
 				}
 				r.ExpectedStart += "; if the computer is asleep, at the first check after it wakes)"

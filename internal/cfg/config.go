@@ -17,10 +17,13 @@ import (
 
 // Config is the whole of ~/.config/bak/config.json.
 type Config struct {
-	Volumes       map[string]*Volume  `json:"volumes,omitempty"`
-	Storages      map[string]*Storage `json:"storages"`
-	Sets          map[string]*Set     `json:"sets"`
-	GlobalExclude []string            `json:"global_exclude,omitempty"`
+	Storages map[string]*Storage `json:"storages"`
+	Sets     map[string]*Set     `json:"sets"`
+	// SkipDisks are disks that already hold backups or archives (photo
+	// archives, exports, other tools' backups): known, so they are never
+	// taken for new disks, and never backed up.
+	SkipDisks     map[string]*Disk `json:"skip_disks,omitempty"`
+	GlobalExclude []string         `json:"global_exclude,omitempty"`
 	// Policies: read the .backup.json file of every folder (default true).
 	Policies *bool `json:"policies,omitempty"`
 	// Manifest: after each backup, write manifest.json to
@@ -28,6 +31,10 @@ type Config struct {
 	// counts, so anyone can see what is there without backup-code (default true).
 	Manifest  *bool           `json:"manifest,omitempty"`
 	Assistant AssistantConfig `json:"assistant,omitzero"`
+
+	// Volumes is the old way to register disks, read only to upgrade.
+	Volumes  map[string]*legacyVolume `json:"volumes,omitempty"`
+	upgraded bool
 }
 
 // AssistantConfig tunes the built-in Claude assistant.
@@ -36,29 +43,32 @@ type AssistantConfig struct {
 	Effort string `json:"effort,omitempty"` // low|medium|high|xhigh|max
 }
 
-// Volume is a registered disk, recognised by its UUID wherever it mounts
-// (see `backup-code volume add`).
-type Volume struct {
+// Disk is a disk backup-code knows, recognised by its UUID wherever it
+// mounts, whatever its name.
+type Disk struct {
 	UUID  string    `json:"uuid"`
-	Label string    `json:"label"` // Finder name when registered
+	Note  string    `json:"note,omitempty"`
 	Size  int64     `json:"size,omitempty"`
 	Added time.Time `json:"added,omitzero"`
-	// BackupMedia marks a disk that already holds backups or archives (photo
-	// archives, exports, other tools' backups): never a source to back up.
-	BackupMedia bool   `json:"backup_media,omitempty"`
-	Note        string `json:"note,omitempty"`
 }
 
 // Storage is one place backups are written to. Each storage holds one
-// encrypted, deduplicated repository shared by all sets that target it.
+// deduplicated repository shared by all sets that target it.
 type Storage struct {
-	Type string `json:"type"` // local | sftp | gcs | s3
-	// Manifest overrides the global "manifest" for this storage.
-	Manifest *bool `json:"manifest,omitempty"`
+	Type string `json:"type"` // disk | local | sftp | gcs | s3
 
-	// local: Path is a folder, or (with Volume) a folder inside that disk.
-	Path   string `json:"path,omitempty"`
-	Volume string `json:"volume,omitempty"`
+	// Encrypted is chosen when the storage is set up (backup-code init, or
+	// i in Disks): true needs a password; false lets anyone with the
+	// storage read the backups. Left out: not set up yet.
+	Encrypted *bool `json:"encrypted,omitempty"`
+
+	// disk: an external disk, found by UUID wherever it mounts. A storage
+	// alone on its disk has the disk's name. Path is the folder inside it
+	// (default backup-code).
+	UUID string `json:"uuid,omitempty"`
+
+	// local and sftp: the folder.
+	Path string `json:"path,omitempty"`
 
 	// sftp: Host is "user@host" or "user@host:port"; Path is the remote folder.
 	Host     string `json:"host,omitempty"`
@@ -76,9 +86,32 @@ type Storage struct {
 	SecretKeyEnv string `json:"secret_key_env,omitempty"` // env var holding the secret key
 	Insecure     bool   `json:"insecure,omitempty"`       // plain http (local MinIO only)
 
-	// Uploads in parallel; default 8 (local 4).
+	// Manifest overrides the global "manifest" for this storage.
+	Manifest *bool `json:"manifest,omitempty"`
+	// Uploads in parallel; default 8 (disk and local 4).
 	Parallel int `json:"parallel,omitempty"`
+
+	// disk: what is on it, its size and when it was registered.
+	Note  string    `json:"note,omitempty"`
+	Size  int64     `json:"size,omitempty"`
+	Added time.Time `json:"added,omitzero"`
+
+	// Volume is the old reference to a registered disk, read only to upgrade.
+	Volume string `json:"volume,omitempty"`
 }
+
+// IsFolder reports a storage that is a folder on this computer: on an
+// external disk, or local.
+func (s *Storage) IsFolder() bool { return s != nil && (s.Type == "disk" || s.Type == "local") }
+
+// Open reports a storage set up without a password: its backups go to the
+// no-password repository (see OpenKey), which anyone with the storage can
+// read; on a disk backup-code also keeps a readable copy of each set's
+// latest snapshot.
+func (s *Storage) Open() bool { return s != nil && s.Encrypted != nil && !*s.Encrypted }
+
+// OnDisk reports whether the storage is on an external disk.
+func (s *Storage) OnDisk() bool { return s != nil && s.Type == "disk" }
 
 // Set is a named group of folders backed up together.
 type Set struct {
@@ -87,14 +120,13 @@ type Set struct {
 	// Policies overrides the global "policies" for this set.
 	Policies *bool              `json:"policies,omitempty"`
 	Targets  map[string]*Target `json:"targets"`
-	// Encryption "none" keeps the set in the storage's no-password
-	// repository (see OpenKey): anyone with the storage can read it, and on a
-	// disk backup-code also keeps a readable copy of the latest snapshot.
+	// RequiresEncrypted keeps the set off unencrypted storages: a target
+	// with "encrypted": false is a config error.
+	RequiresEncrypted bool `json:"requires_encrypted,omitempty"`
+	// Encryption is the old per-set choice, dropped when the config loads:
+	// encryption is a storage's now.
 	Encryption string `json:"encryption,omitempty"`
 }
-
-// Open reports whether the set is backed up without a password.
-func (s *Set) Open() bool { return s != nil && s.Encryption == "none" }
 
 // OpenKey is the published passphrase of the no-password repositories, so
 // they open with backup-code alone, also without this config.
@@ -223,6 +255,7 @@ func Parse(b []byte) (*Config, error) {
 	if _, err := dec.Token(); err != io.EOF { // one object, nothing after it
 		return nil, fmt.Errorf("config: %w", &ExtraTextError{Offset: dec.InputOffset()})
 	}
+	c.upgrade()
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
@@ -231,6 +264,7 @@ func Parse(b []byte) (*Config, error) {
 
 // Save validates and writes the config atomically, keeping a .bak copy of the old one.
 func Save(c *Config) error {
+	c.upgraded = false
 	if err := c.Validate(); err != nil {
 		return err
 	}
@@ -275,25 +309,21 @@ func (c *Config) Validate() error {
 		if p := NameProblem(name); p != "" {
 			errs = append(errs, fmt.Sprintf("storage %q: %s", name, p))
 		}
-		if s != nil && s.Type == "local" && s.Volume != "" && s.Volume != name && c.storagesOn(s.Volume) == 1 {
-			errs = append(errs, fmt.Sprintf("storage %q is the only one on disk %q: give both the disk's name", name, s.Volume))
-		}
 		if s == nil {
 			errs = append(errs, fmt.Sprintf("storage %q is empty", name))
 			continue
 		}
 		switch s.Type {
+		case "disk":
+			if s.UUID == "" {
+				errs = append(errs, fmt.Sprintf("storage %q: a disk needs its uuid (the Disks tab, or %s disk add, registers it)", name, Name))
+			}
+			if filepath.IsAbs(s.Path) {
+				errs = append(errs, fmt.Sprintf("storage %q: path is a folder inside the disk (like %q), not %q", name, Name, s.Path))
+			}
 		case "local":
-			switch {
-			case s.Volume != "":
-				if _, ok := c.Volumes[s.Volume]; !ok {
-					errs = append(errs, fmt.Sprintf("storage %q: volume %q is not registered (backup-code volume add)", name, s.Volume))
-				}
-				if filepath.IsAbs(s.Path) {
-					errs = append(errs, fmt.Sprintf("storage %q: with a volume, path is a folder inside it (like \"backup-code\"), not %q", name, s.Path))
-				}
-			case s.Path == "":
-				errs = append(errs, fmt.Sprintf("storage %q: local needs path or volume", name))
+			if s.Path == "" {
+				errs = append(errs, fmt.Sprintf("storage %q: local needs a path", name))
 			}
 		case "sftp":
 			if s.Host == "" || s.Path == "" {
@@ -308,12 +338,12 @@ func (c *Config) Validate() error {
 				errs = append(errs, fmt.Sprintf("storage %q: s3 needs endpoint and bucket", name))
 			}
 		default:
-			errs = append(errs, fmt.Sprintf("storage %q: type must be local, sftp, gcs or s3 (got %q)", name, s.Type))
+			errs = append(errs, fmt.Sprintf("storage %q: type must be disk, local, sftp, gcs or s3 (got %q)", name, s.Type))
 		}
 	}
-	for name, v := range c.Volumes {
-		if v == nil || v.UUID == "" {
-			errs = append(errs, fmt.Sprintf("volume %q has no uuid", name))
+	for name, d := range c.SkipDisks {
+		if d == nil || d.UUID == "" {
+			errs = append(errs, fmt.Sprintf("skip_disks %q has no uuid", name))
 		}
 	}
 	for name, set := range c.Sets {
@@ -330,12 +360,11 @@ func (c *Config) Validate() error {
 		if len(set.Targets) == 0 {
 			errs = append(errs, fmt.Sprintf("set %q: no targets", name))
 		}
-		if set.Encryption != "" && set.Encryption != "none" {
-			errs = append(errs, fmt.Sprintf("set %q: encryption is \"none\" or left out (encrypted), not %q", name, set.Encryption))
-		}
 		for st, t := range set.Targets {
 			if _, ok := c.Storages[st]; !ok {
 				errs = append(errs, fmt.Sprintf("set %q: target %q is not a defined storage", name, st))
+			} else if set.RequiresEncrypted && c.Storages[st].Open() {
+				errs = append(errs, fmt.Sprintf("set %q requires encryption, but storage %q is not encrypted", name, st))
 			}
 			if t == nil {
 				errs = append(errs, fmt.Sprintf("set %q: target %q is empty", name, st))
@@ -373,14 +402,41 @@ func (c *Config) StorageNames() []string {
 	return out
 }
 
-// VolumeNames returns registered volume names sorted.
-func (c *Config) VolumeNames() []string {
+// DiskNames returns the names of every disk backup-code knows, sorted: the
+// disk storages and the skip disks.
+func (c *Config) DiskNames() []string {
 	var out []string
-	for k := range c.Volumes {
+	for k, s := range c.Storages {
+		if s.OnDisk() {
+			out = append(out, k)
+		}
+	}
+	for k := range c.SkipDisks {
 		out = append(out, k)
 	}
 	sort.Strings(out)
 	return out
+}
+
+// StoragesOn lists the storages on the disk with this UUID, by name.
+func (c *Config) StoragesOn(uuid string) []string {
+	var names []string
+	for _, n := range c.StorageNames() {
+		if s := c.Storages[n]; uuid != "" && s.OnDisk() && strings.EqualFold(s.UUID, uuid) {
+			names = append(names, n)
+		}
+	}
+	return names
+}
+
+// SkipDiskOf gives the skip disk with this UUID, by name, or "".
+func (c *Config) SkipDiskOf(uuid string) string {
+	for n, d := range c.SkipDisks {
+		if d != nil && uuid != "" && strings.EqualFold(d.UUID, uuid) {
+			return n
+		}
+	}
+	return ""
 }
 
 // Pair is one (set, storage) job.
@@ -466,13 +522,10 @@ func ExpandHome(p string) string {
 
 // Example is the starter config `backup-code config` writes when there is none.
 const Example = `{
-  "volumes": {
-    "red": { "uuid": "8F3A2C1E-5B7D-4E9A-9C21-3D6B0A4F7E12", "label": "RED" }
-  },
   "storages": {
-    "ssd":     { "type": "local", "volume": "red", "path": "backup-code" },
+    "RED":     { "type": "disk",  "uuid": "8F3A2C1E-5B7D-4E9A-9C21-3D6B0A4F7E12", "note": "the red SSD" },
     "gbucket": { "type": "gcs",   "bucket": "my-backups", "prefix": "backup-code" },
-    "server":  { "type": "sftp",  "host": "me@backup.example.com", "path": "/srv/bak" },
+    "server":  { "type": "sftp",  "host": "me@backup.example.com", "path": "/srv/backup-code" },
     "r2":      { "type": "s3",    "endpoint": "ACCOUNT.r2.cloudflarestorage.com", "bucket": "backup-code",
                  "access_key_env": "R2_ACCESS_KEY", "secret_key_env": "R2_SECRET_KEY" }
   },
@@ -484,28 +537,17 @@ const Example = `{
       "include": ["~/code/shop", "~/code/blog"],
       "exclude": ["/backend/cache/", "/log/", "/tmp/", "*.log"],
       "targets": {
-        "ssd":     { "schedule": "weekly", "keep": { "weekly": 8, "monthly": 6 } },
+        "RED":     { "schedule": "weekly", "keep": { "weekly": 8, "monthly": 6 } },
         "gbucket": { "schedule": "yearly", "keep": 3 }
       }
     },
     "workspace": {
       "include": ["~/workspace", "~/Documents"],
-      "targets": { "ssd": { "schedule": "daily", "keep": { "daily": 7, "weekly": 4 } } }
+      "targets": { "RED": { "schedule": "daily", "keep": { "daily": 7, "weekly": 4 } } }
     }
   }
 }
 `
-
-// storagesOn counts the storages on a registered disk.
-func (c *Config) storagesOn(vol string) int {
-	n := 0
-	for _, s := range c.Storages {
-		if s != nil && s.Type == "local" && s.Volume == vol {
-			n++
-		}
-	}
-	return n
-}
 
 // NameProblem says what is wrong with a storage or disk name, or "".
 // Names follow the disk's own label, so spaces, capitals and _ are fine;

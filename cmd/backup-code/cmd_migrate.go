@@ -15,18 +15,15 @@ func init() {
 	var yes, keep bool
 	cmd := &cobra.Command{
 		Use:   "migrate <set> [storage]",
-		Short: "Move a set's snapshots after its encryption changed",
-		Long: `When a set's "encryption" changes ("none" for unencrypted, or left out for
-encrypted), its snapshots are still in the other repository of each storage,
-and its backups wait. migrate copies them, oldest first, with their dates,
-checks each copy, then asks before removing the old ones.
-
-  backup-code migrate photos                 every storage of the set
-  backup-code migrate photos 2022-files      one storage
-  backup-code migrate photos --yes           remove the old snapshots without asking
-  backup-code migrate photos --keep-old      leave them (they still show in backup-code snapshots)
-
-Run it again after an interruption: snapshots already copied are skipped.`,
+		Short: "Move a set's snapshots after its storage's encryption changed",
+		Long: `When a storage is set up again the other way (encrypted, or not), the
+snapshots already there stay in the other repository and backups wait.
+migrate copies a set's snapshots, oldest
+first and with their dates, checks each copy, then asks before removing the
+old ones. Run it again after an interruption: copied snapshots are skipped.`,
+		Example: `backup-code migrate {set}  # every storage of the set
+backup-code migrate {set} {storage}  # one storage
+backup-code migrate {set} --keep-old  # copy, and leave the old snapshots`,
 		Args: needArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := loadConfig()
@@ -52,7 +49,7 @@ Run it again after an interruption: snapshots already copied are skipped.`,
 					continue
 				}
 				kind := "encrypted"
-				if set.Open() {
+				if c.Storages[st].Open() {
 					kind = "unencrypted"
 				}
 				logf("%s on %s: moving the snapshots to the %s repository", args[0], st, kind)

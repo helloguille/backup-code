@@ -218,7 +218,7 @@ func (v *chatView) suggestions(text string) []assistant.Option {
 			if _, err := os.Stat(cfg.ExpandHome(p)); err != nil {
 				continue
 			}
-			if ops.Classify(v.cfg, p) != ops.Unknown || isBackupPlace(v.cfg, cfg.ExpandHome(p)) {
+			if c := v.conf(); ops.Classify(c, p) != ops.Unknown || isBackupPlace(c, cfg.ExpandHome(p)) {
 				continue
 			}
 			v.offered[p] = true
@@ -298,7 +298,7 @@ func localAnswer(a *askState, r askReply) string {
 }
 
 // isBackupPlace: p is where backups go, never a source: a storage folder,
-// a registered disk (storage or backup media), or a folder holding one.
+// a registered disk (storage or skip disk), or a folder holding one.
 func isBackupPlace(c *cfg.Config, p string) bool {
 	if c == nil {
 		return false
@@ -309,15 +309,15 @@ func isBackupPlace(c *cfg.Config, p string) bool {
 	}
 	var places []string
 	for _, st := range c.Storages {
-		if st.Type != "local" {
+		if !st.IsFolder() {
 			continue
 		}
-		if lp, err := ops.LocalPath(c, st); err == nil {
+		if lp, err := ops.LocalPath(st); err == nil {
 			places = append(places, lp)
 		}
 	}
-	for _, v := range c.Volumes {
-		if in, ok := volume.Find(v.UUID); ok && in.Mount != "" {
+	for _, name := range c.DiskNames() { // the whole disk, not only the folder
+		if in, ok := volume.Find(diskUUID(c, name)); ok && in.Mount != "" {
 			places = append(places, in.Mount)
 		}
 	}

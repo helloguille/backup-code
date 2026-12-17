@@ -19,13 +19,11 @@ func init() {
 	var due bool
 	cmd := &cobra.Command{
 		Use:   "backup [set...]",
-		Short: "Back up sets now (all of their targets, or --to one storage)",
-		Long: `Back up the named sets, or every set when none is named.
-
-  backup-code backup                    every set to every target
-  backup-code backup projects --to ssd  one set to one storage
-  backup-code backup --due              only what the schedules say is due, then the
-                                monthly check; this is what the scheduler runs`,
+		Short: "Back up sets now",
+		Long:  "Back up the named sets, or every set, to each storage it goes to.",
+		Example: `backup-code backup  # every set to every storage
+backup-code backup {set} --to {storage}  # one set to one storage
+backup-code backup --due  # only what is due, as the hourly job does`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := loadConfig()
 			if err != nil {
@@ -65,8 +63,8 @@ func init() {
 			return errors.Join(errs...)
 		},
 	}
-	cmd.Flags().StringVar(&to, "to", "", "only this storage")
-	cmd.Flags().BoolVar(&due, "due", false, "run only what is due")
+	cmd.Flags().StringVar(&to, "to", "", "back up only to this `storage`")
+	cmd.Flags().BoolVar(&due, "due", false, "run only what the schedules say is due, then any monthly check")
 	root.AddCommand(cmd)
 }
 

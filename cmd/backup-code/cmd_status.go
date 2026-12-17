@@ -19,8 +19,11 @@ import (
 func init() {
 	preview := &cobra.Command{
 		Use:   "preview <set> [storage]",
-		Short: "Show what a backup would include and leave out, without reading files",
-		Args:  needArgs(1, 2),
+		Short: "Show what a backup would include and leave out, and why",
+		Long:  "Walks the folders without reading any file, and names the rule behind each exclusion.",
+		Example: `backup-code preview {set}
+backup-code preview {set} {storage}  # as it goes to one storage, with its folder rules`,
+		Args: needArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := loadConfig()
 			if err != nil {
@@ -62,7 +65,8 @@ func init() {
 
 	config := &cobra.Command{
 		Use:   "config",
-		Short: "Open the config in $EDITOR and validate it afterwards",
+		Short: "Edit the config in $EDITOR, then check it",
+		Long:  "The Plan tab of the dashboard edits the same file, and checks it as you save.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			p := cfg.Path()
 			if _, err := os.Stat(p); os.IsNotExist(err) {

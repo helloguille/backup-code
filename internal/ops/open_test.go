@@ -30,10 +30,12 @@ func TestUnencryptedSetAndMigration(t *testing.T) {
 	store := filepath.Join(dir, "store")
 	c := &cfg.Config{
 		Storages: map[string]*cfg.Storage{"s": {Type: "local", Path: store}},
-		Sets: map[string]*cfg.Set{"docs": {Include: []string{src}, Encryption: "none",
+		Sets: map[string]*cfg.Set{"docs": {Include: []string{src},
 			Targets: map[string]*cfg.Target{"s": {Schedule: "daily"}}}},
 	}
-	if !Initialised(c, "docs", "s") {
+	no := false
+	c.Storages["s"].Encrypted = &no
+	if !Initialised(c, "s") {
 		t.Fatal("an unencrypted set needs no init")
 	}
 	backup := func() {
@@ -67,11 +69,10 @@ func TestUnencryptedSetAndMigration(t *testing.T) {
 		t.Fatalf("readable copy after changes: a=%q b=%q c=%q", read("a.txt"), read("sub/b.txt"), read("c.txt"))
 	}
 	if _, err := os.Stat(store); err == nil {
-		t.Fatal("the password repository was created for an unencrypted set")
+		t.Fatal("the password repository was created on an unencrypted storage")
 	}
 
-	// Switch to encrypted: backups wait until migrated.
-	c.Sets["docs"].Encryption = ""
+	// Set the storage up encrypted: backups wait until migrated.
 	if _, err := Init(ctx, c, "s", "test-only-pw"); err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +108,7 @@ func TestUnencryptedSetAndMigration(t *testing.T) {
 	backup() // allowed again
 
 	// Resume: a migration that stopped part way copies only the rest.
-	c.Sets["docs"].Encryption = "none"
+	c.Storages["s"].Encrypted = &no // back to unencrypted
 	if res, err = Migrate(ctx, c, "docs", "s", nil); err != nil || res.Copied != 3 {
 		t.Fatalf("migrate back: %+v %v", res, err)
 	}

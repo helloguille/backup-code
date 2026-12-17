@@ -13,12 +13,13 @@ import (
 func init() {
 	schedule := &cobra.Command{
 		Use:   "schedule",
-		Short: "Run due backups automatically (hourly check)",
-		Long: `Installs a job that runs "backup-code backup --due" every hour, using the system's
-own scheduler: a launchd agent on macOS, a systemd user timer on Linux, Task
-Scheduler on Windows. Each set → storage pair runs when its schedule says
-so; missed runs (the computer was asleep, a disk was not connected) run at
-the next check.`,
+		Short: "Back up automatically: an hourly job",
+		Long: `The job runs "backup-code backup --due" every hour with the system's own
+scheduler: launchd on macOS, a systemd user timer on Linux, Task Scheduler on
+Windows. Each set runs to each storage when its schedule says so; what was
+missed (asleep, disk unplugged) runs at the next check.`,
+		Example: `backup-code schedule install
+backup-code schedule uninstall`,
 	}
 	install := &cobra.Command{
 		Use:   "install",

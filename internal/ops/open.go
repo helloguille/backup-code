@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/helloguille/backup-code/internal/bak"
 	"github.com/helloguille/backup-code/internal/cfg"
@@ -23,8 +24,8 @@ func OpenFor(ctx context.Context, c *cfg.Config, name string, open, create bool)
 		return nil, err
 	}
 	ost := st.OpenVariant()
-	if ost.Type == "local" && !create {
-		dir, err := LocalPath(c, ost)
+	if ost.IsFolder() && !create {
+		dir, err := LocalPath(ost)
 		if err != nil {
 			return nil, err
 		}
@@ -62,7 +63,7 @@ func OpenSnapshot(ctx context.Context, c *cfg.Config, name string, sn *bak.Snaps
 // without a password.
 func uses(c *cfg.Config, name string, open bool) bool {
 	for _, p := range c.Pairs() {
-		if p.Storage == name && c.Sets[p.Set].Open() == open {
+		if p.Storage == name && c.Storages[name].Open() == open {
 			return true
 		}
 	}
@@ -129,10 +130,10 @@ func Snapshots(ctx context.Context, c *cfg.Config, name string) (bak.Snapshots, 
 	return all, nil
 }
 
-// Initialised reports whether a set can back up to a storage without a
-// `backup-code init` first: always for no-password sets.
-func Initialised(c *cfg.Config, set, name string) bool {
-	return c.Sets[set].Open() || cfg.HasPassword(name)
+// Initialised reports whether a storage is set up: without a password,
+// or with one this computer knows.
+func Initialised(c *cfg.Config, name string) bool {
+	return c.Storages[name].Open() || cfg.HasPassword(name)
 }
 
 // OpenRef finds a snapshot ("latest", "latest~N" within set, or an ID
@@ -158,4 +159,67 @@ func OpenPair(ctx context.Context, c *cfg.Config, name string, a, b *bak.Snapsho
 			a.ID().Str(), kindWord(a.Open), b.ID().Str(), kindWord(b.Open))
 	}
 	return OpenSnapshot(ctx, c, name, a)
+}
+
+// InitOpen sets a storage up without a password, unless a set that goes
+// there requires encryption. The caller records it (RecordEncrypted).
+func InitOpen(ctx context.Context, c *cfg.Config, name string) (string, error) {
+	if sets := RequireEncrypted(c, name); len(sets) > 0 {
+		return "", fmt.Errorf("storage %s has to be encrypted: set %s requires it", name, strings.Join(sets, ", "))
+	}
+	repo, err := OpenFor(ctx, c, name, true, true)
+	if err != nil {
+		return "", err
+	}
+	defer repo.Close()
+	no := false
+	c.Storages[name].Encrypted = &no
+	return repo.Backend().Location(), nil
+}
+
+// RequireEncrypted lists the sets going to a storage that require encryption.
+func RequireEncrypted(c *cfg.Config, name string) []string {
+	var out []string
+	for _, p := range c.Pairs() {
+		if p.Storage == name && c.Sets[p.Set].RequiresEncrypted {
+			out = append(out, p.Set)
+		}
+	}
+	return out
+}
+
+// RecordEncrypted writes how a storage was set up into the config.
+func RecordEncrypted(name string, encrypted bool) error {
+	c, err := cfg.Load()
+	if err != nil {
+		return err
+	}
+	st := c.Storages[name]
+	if st == nil {
+		return fmt.Errorf("no storage called %q", name)
+	}
+	if st.Encrypted != nil && *st.Encrypted == encrypted {
+		return nil
+	}
+	st.Encrypted = &encrypted
+	return cfg.Save(c)
+}
+
+// Setup says how a storage is set up: "password", "none", or not yet ("").
+// The config says it; a storage with a known password was set up before
+// the config did (see Tidy). Not encrypted is never assumed: only the
+// user's choice says it.
+func Setup(c *cfg.Config, name string) string {
+	st := c.Storages[name]
+	switch {
+	case st == nil:
+		return ""
+	case st.Encrypted != nil && *st.Encrypted:
+		return "password"
+	case st.Encrypted != nil:
+		return "none"
+	case cfg.HasPassword(name):
+		return "password"
+	}
+	return ""
 }

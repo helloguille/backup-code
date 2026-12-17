@@ -12,7 +12,7 @@ import (
 type State string
 
 const (
-	StateMigrate State = "MIGRATE"   // the set's encryption changed: its snapshots must move first
+	StateMigrate State = "MIGRATE"   // the storage's encryption changed: its snapshots must move first
 	StateFailed  State = "FAILED"    // the last backup failed
 	StateOffline State = "OFFLINE"   // the storage cannot be reached now
 	StateSetup   State = "SETUP"     // the storage needs backup-code init
@@ -38,8 +38,9 @@ func Judge(c *cfg.Config, run *cfg.RunState, p cfg.Pair, now time.Time) (State, 
 	if run == nil {
 		run = &cfg.RunState{}
 	}
-	if NeedsMigration(c, p.Set, run) {
-		return StateMigrate, "now " + kindWord(c.Sets[p.Set].Open()) + ": its snapshots are still in the other repository; backups wait until they move"
+	if NeedsMigration(c, p.Storage, run) {
+		return StateMigrate, "storage " + p.Storage + " is " + kindWord(c.Storages[p.Storage].Open()) + " now: the snapshots are still in the " +
+			kindWord(!c.Storages[p.Storage].Open()) + " repository; backups wait until they move"
 	}
 	if run.LastError != "" && run.LastErrorAt.After(run.LastSuccess) {
 		return StateFailed, run.LastError
@@ -47,8 +48,15 @@ func Judge(c *cfg.Config, run *cfg.RunState, p cfg.Pair, now time.Time) (State, 
 	if ok, why := Available(c, p.Storage); !ok {
 		return StateOffline, why
 	}
-	if !Initialised(c, p.Set, p.Storage) {
-		return StateSetup, "not initialised: backup-code init " + p.Storage
+	if !Initialised(c, p.Storage) {
+		how := cfg.Name + " init " + p.Storage
+		if c.Storages[p.Storage].OnDisk() {
+			how += ", or i in Disks"
+		}
+		if c.Storages[p.Storage].Encrypted != nil {
+			return StateSetup, "its password is not in this computer's keyring: " + cfg.Name + " init " + p.Storage
+		}
+		return StateSetup, "not set up: " + how
 	}
 	if run.LastSuccess.IsZero() {
 		return StateNever, ""

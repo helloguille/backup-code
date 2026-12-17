@@ -47,7 +47,7 @@ func resultSummary(tool, out string, isErr bool) string {
 	switch tool {
 	case "get_config":
 		return fmt.Sprintf("read config.json, %d lines", strings.Count(out, "\n")+1)
-	case "update_config", "write_policy", "start_job":
+	case "update_config", "write_policy", "start_job", "eject_disk":
 		return first
 	case "ask_user":
 		var ans Answer

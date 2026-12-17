@@ -11,15 +11,15 @@ import (
 func init() {
 	root.AddCommand(&cobra.Command{
 		Use:   "manifest [storage...]",
-		Short: "Rewrite the readable manifest (manifest.json) on storages",
-		Long: `Every backup and prune rewrites manifest.json at the top
-of the storage: a plain list of snapshots with dates, sets, folders, file
-counts and sizes, readable without backup-code or the password. The files
-themselves stay encrypted.
+		Short: "Rewrite the readable manifest.json on storages",
+		Long: `Every backup and prune writes manifest.json at the top of the storage: a
+plain list of snapshots with dates, sets, folders, file counts and sizes,
+readable without backup-code or the password. The files stay encrypted.
 
-Turn it off with "manifest": false in the config, for all storages or for
-one storage; this command then removes the manifest. With no arguments it
-updates every connected storage.`,
+"manifest": false in the config turns it off, for every storage or one;
+this command then removes it.`,
+		Example: `backup-code manifest  # every connected storage
+backup-code manifest {storage}`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := loadConfig()
 			if err != nil {

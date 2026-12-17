@@ -16,7 +16,7 @@ import (
 func init() {
 	policy := &cobra.Command{
 		Use:   "policy",
-		Short: "Manage per-folder .backup.json policies",
+		Short: "Rules in a folder: .backup.json",
 		Long: `A .backup.json file in a folder changes how that folder and everything below
 it is backed up:
 
@@ -50,9 +50,10 @@ it is backed up:
 		},
 	}
 	show := &cobra.Command{
-		Use:   "show <folder>",
-		Short: "Print a folder's policy",
-		Args:  needArgs(1, 1),
+		Use:     "show <folder>",
+		Short:   "Print a folder's rules",
+		Example: "backup-code policy show ~/code/shop",
+		Args:    needArgs(1, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			p, err := cfg.LoadPolicy(expand(args[0]))
 			if err != nil {
@@ -67,9 +68,10 @@ it is backed up:
 		},
 	}
 	edit := &cobra.Command{
-		Use:   "edit <folder>",
-		Short: "Create or edit a folder's .backup.json in $EDITOR, then validate it",
-		Args:  needArgs(1, 1),
+		Use:     "edit <folder>",
+		Short:   "Write a folder's rules in $EDITOR, then check them",
+		Example: "backup-code policy edit ~/code/shop",
+		Args:    needArgs(1, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			p := filepath.Join(expand(args[0]), cfg.PolicyFile)
 			if _, err := os.Stat(p); os.IsNotExist(err) {

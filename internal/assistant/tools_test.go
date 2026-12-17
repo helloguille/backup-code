@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/helloguille/backup-code/internal/cfg"
 )
@@ -85,5 +86,45 @@ func TestTools(t *testing.T) {
 	}
 	if len(toolDefs()) != len(tools) {
 		t.Error("tool definitions incomplete")
+	}
+}
+
+// The assistant cannot change a storage's encryption: only setting the
+// storage up does.
+func TestEncryptionIsNotTheAssistants(t *testing.T) {
+	yes, no := true, false
+	mk := func(e *bool) *cfg.Config {
+		return &cfg.Config{Storages: map[string]*cfg.Storage{"RED": {Type: "local", Path: "/x", Encrypted: e}}}
+	}
+	for _, c := range []struct{ from, to *bool }{{&yes, &no}, {nil, &no}, {&yes, nil}} {
+		if encryptionChanged(mk(c.from), mk(c.to)) == "" {
+			t.Errorf("%v → %v was allowed", c.from, c.to)
+		}
+	}
+	if why := encryptionChanged(mk(&yes), mk(&yes)); why != "" {
+		t.Errorf("no change refused: %s", why)
+	}
+}
+
+// start_job returns when the job has finished, with its result; or when
+// the user stops waiting, while the job goes on.
+func TestStartJobWaitsForTheResult(t *testing.T) {
+	c := &cfg.Config{Storages: map[string]*cfg.Storage{"RED": {Type: "local", Path: "/x"}},
+		Sets: map[string]*cfg.Set{"docs": {Targets: map[string]*cfg.Target{"RED": {}}}}}
+	done := make(chan JobDone, 1)
+	a := New(Hooks{
+		Approve:  func(Approval) Decision { return Decision{Yes: true} },
+		StartJob: func(Job) (<-chan JobDone, error) { return done, nil },
+		Activity: func(string) {},
+	})
+	go func() { time.Sleep(50 * time.Millisecond); done <- JobDone{Summary: "891 files"} }()
+	out, isErr := a.startJob(t.Context(), c, Job{Kind: "backup", Set: "docs", Storage: "RED"})
+	if isErr || !strings.Contains(out, "finished: 891 files") {
+		t.Fatalf("got %q", out)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if out, _ := a.startJob(ctx, c, Job{Kind: "backup", Set: "docs", Storage: "RED"}); !strings.Contains(out, "stopped waiting") {
+		t.Fatalf("got %q", out)
 	}
 }

@@ -24,8 +24,8 @@ type MigrateResult struct {
 	Location string // the readable copy, when one was made
 }
 
-// Migrate copies a set's snapshots on a storage into the repository its
-// encryption now asks for (the no-password one, or the password one), oldest
+// Migrate copies a set's snapshots on a storage into the repository the
+// storage's encryption now asks for (the no-password one, or the password one), oldest
 // first, with their times, paths and summaries. Data is re-encrypted with
 // the other repository's key. Snapshots already copied by an earlier run are
 // skipped, so it can be run again after an interruption. Each copy is
@@ -39,7 +39,7 @@ func Migrate(ctx context.Context, c *cfg.Config, set, stName string, logf Logf) 
 	if _, ok := s.Targets[stName]; !ok {
 		return nil, fmt.Errorf("set %q has no target %q", set, stName)
 	}
-	toOpen := s.Open()
+	toOpen := c.Storages[stName].Open()
 	res := &MigrateResult{ToOpen: toOpen}
 	unlock, err := cfg.LockStorage(stName)
 	if err != nil {
@@ -158,7 +158,7 @@ func RemoveMigrated(ctx context.Context, c *cfg.Config, set, stName string, logf
 		return 0, err
 	}
 	defer unlock()
-	old, err := OpenFor(ctx, c, stName, !c.Sets[set].Open(), false)
+	old, err := OpenFor(ctx, c, stName, !c.Storages[stName].Open(), false)
 	if err != nil {
 		return 0, err
 	}

@@ -20,14 +20,14 @@ An example conversation in the Assistant tab:
   ~/code holds 41 projects (5.8 GiB to back up). Build output is already
   left out by the global excludes (node_modules/, target/, tmp/), except
   ~/code/blog/backend/cache/, which is 8.3 GiB of generated files.
-  I'll add a set "projects" for ~/code, going to red daily, keeping 7 daily
+  I'll add a set "projects" for ~/code, going to RED daily, keeping 7 daily
   and 4 weekly, and exclude /blog/backend/cache/.
 
   ~/.config/backup-code/config.json
   +   "projects": {
   +     "include": ["~/code"],
   +     "exclude": ["/blog/backend/cache/"],
-  +     "targets": { "red": { "schedule": "daily", "keep": { "daily": 7, "weekly": 4 } } }
+  +     "targets": { "RED": { "schedule": "daily", "keep": { "daily": 7, "weekly": 4 } } }
   +   }
 
   apply this change? y/n
@@ -67,12 +67,10 @@ A full one:
 
 ```json
 {
-  "volumes": {
-    "red": { "uuid": "8F3A2C1E-5B7D-4E9A-9C21-3D6B0A4F7E12", "label": "RED" }
-  },
   "storages": {
-    "ssd":     { "type": "local", "volume": "red", "path": "backup-code" },
-    "gbucket": { "type": "gcs",   "bucket": "my-backups", "prefix": "backup-code" },
+    "RED":     { "type": "disk",  "uuid": "8F3A2C1E-5B7D-4E9A-9C21-3D6B0A4F7E12", "note": "the red SSD",
+                 "encrypted": false },
+    "gbucket": { "type": "gcs",   "bucket": "my-backups", "prefix": "backup-code", "encrypted": true },
     "server":  { "type": "sftp",  "host": "me@backup.example.com", "path": "/srv/backup-code" },
     "r2":      { "type": "s3",    "endpoint": "ACCOUNT.r2.cloudflarestorage.com", "bucket": "backup-code",
                  "access_key_env": "R2_ACCESS_KEY", "secret_key_env": "R2_SECRET_KEY" }
@@ -82,15 +80,15 @@ A full one:
   "sets": {
     "projects": {
       "include": ["~/code/shop", "~/code/blog"],
+      "requires_encrypted": true,
       "exclude": ["/backend/cache/", "/log/", "/tmp/", "*.log"],
       "targets": {
-        "ssd":     { "schedule": "weekly", "keep": { "weekly": 8, "monthly": 6 } },
-        "gbucket": { "schedule": "yearly", "keep": 3 }
+        "gbucket": { "schedule": "weekly", "keep": { "weekly": 8, "monthly": 6 } }
       }
     },
     "workspace": {
       "include": ["~/workspace", "~/Documents"],
-      "targets": { "ssd": { "schedule": "daily", "keep": { "daily": 7, "weekly": 4 } } }
+      "targets": { "RED": { "schedule": "daily", "keep": { "daily": 7, "weekly": 4 } } }
     }
   }
 }
@@ -100,8 +98,11 @@ A full one:
 |---|---|
 | `sets` | Named groups of folders and files (`include`), what to leave out (`exclude`), and where each goes (`targets`). |
 | `targets.<storage>` | `schedule`: `hourly`, `daily`, `weekly`, `monthly`, `yearly`, `manual` or a duration like `12h`. `keep`: a number, or `{"daily", "weekly", "monthly", "yearly"}` counts. |
-| `storages` | Where snapshots live: `local` (a folder, or a folder on a registered `volume`), `sftp` (ssh-agent or `~/.ssh` keys, known_hosts checked), `gcs` (`gcloud auth application-default login`), `s3` (any S3-compatible service). |
-| `volumes` | Disks registered by UUID, like Docker named volumes: backup-code finds the disk wherever it is mounted and never writes to a different disk with the same label. A storage alone on a disk has the disk's own name: renaming one renames the other (`backup-code storage rename`, or **n** in Disks), and a disk renamed in Finder is followed. Buckets and servers default to the bucket's name or the host. |
+| `storages` | Where snapshots live: `disk` (an external disk), `local` (a folder), `sftp` (ssh-agent or `~/.ssh` keys, known_hosts checked), `gcs` (`gcloud auth application-default login`), `s3` (any S3-compatible service). Each has one name: a disk's own name, the bucket's or the host. |
+| `disk` storages | Found by `uuid` wherever the disk is mounted, so another disk with the same name is never written to. Renaming the storage renames the disk (`backup-code storage rename`, or **n** in Disks), and a disk renamed in Finder is followed. Backups go to a `backup-code` folder on it. |
+| `encrypted` | Set when a storage is set up (`backup-code init`, or **i** in Disks): `true` with a password, `false` readable by anyone with the storage. Every set going there follows it. |
+| `requires_encrypted` | On a set: it may only go to storages with `"encrypted": true`; anything else does not validate. Default `false`. |
+| `skip_disks` | Disks that already hold backups or archives: never backed up, never offered as new disks. |
 | `global_exclude` | Patterns left out of every set. |
 | `policies` | Whether `.backup.json` files in folders are read (a set can override it). |
 
@@ -124,39 +125,45 @@ As in git, nothing inside a left-out folder can be included again: use
 absolute path in your home folder. Prefer anchored patterns (`/log/`): a plain
 `log/` also matches library folders such as `vendor/psr/log`.
 
-### Encrypted or not, per set
+### Encrypted or not, per storage
 
-Sets are encrypted by default. Add `"encryption": "none"` to a set to keep it
-readable without a password:
+Each storage is encrypted or not, chosen once when you set it up:
 
-```json
-"photos": { "include": ["~/Pictures"], "encryption": "none",
-            "targets": { "red": { "schedule": "daily", "keep": 30 } } }
 ```
+$ backup-code init RED
+Set up storage RED
+  1. Encrypted (with password)
+  2. Not encrypted (no password)
+```
+
+or **i** in the Disks tab. The choice is kept in the config as the storage's
+`"encrypted"`, and every set going there follows it. A set that must never be
+readable without a password says `"requires_encrypted": true`: pointing it at
+an unencrypted storage is a config error, and setting up a storage it uses
+offers only the password.
 
 Both kinds are the same repository format with the same features
 (snapshots, history, keep rules, restore, diff, checks). Only the key
-differs: an unencrypted set goes to a second repository next to the
-encrypted one, whose key opens with the published passphrase `bak-open`, so
-it needs no `backup-code init` and opens with backup-code alone. On a disk or local folder,
-backup-code also keeps the latest snapshot as plain files you can open in Finder or
-Explorer, without backup-code:
+differs: an unencrypted storage keeps its repository next to where the
+encrypted one would be, with a key that opens with the published passphrase
+`bak-open`, so it opens with backup-code alone. On an unencrypted disk or local
+folder, backup-code also keeps the latest snapshot of each set as plain files you
+can open in Finder or Explorer, without backup-code:
 
 ```
-/Volumes/RED/backup-code/               encrypted sets
-/Volumes/RED/backup-code-open/          unencrypted sets
+/Volumes/RED/backup-code/               encrypted
+/Volumes/RED/backup-code-open/          not encrypted
 /Volumes/RED/backup-code-latest/photos/ the latest backup of photos, as plain files
 ```
 
-Older versions of an unencrypted set are read through backup-code (Snapshots tab,
-`backup-code restore`). Whoever has the disk, or the cloud provider, can read an
-unencrypted set.
+Older versions are read through backup-code (Snapshots tab, `backup-code restore`).
+Whoever has the disk, or the cloud provider, can read an unencrypted storage.
 
-Changing a set's encryption leaves its snapshots in the other repository,
-and its backups wait until you migrate them: `backup-code migrate photos`, or **M**
-in Overview. It copies every snapshot with its date, checks each copy, then
-asks before removing the old ones. Run it again after an interruption: what
-was copied is skipped. Switching to encrypted also removes the readable copy.
+Setting a storage up again the other way leaves the snapshots in the other
+repository, and backups there wait until you migrate them: `backup-code migrate
+photos`, or **M** in Overview. It copies every snapshot with its date, checks
+each copy, then asks before removing the old ones. Run it again after an
+interruption: what was copied is skipped.
 
 ### Rules next to the files: `.backup.json`
 
@@ -164,7 +171,7 @@ A folder can declare its own rules, which apply there and below. Think of it as
 `.gitignore` for backups, with a little more:
 
 ```json
-{ "skip": false, "exclude": ["tiles/", "*.tmp"], "only_storages": ["ssd"],
+{ "skip": false, "exclude": ["tiles/", "*.tmp"], "only_storages": ["RED"],
   "skip_storages": ["gbucket"], "max_file_size": "500MB", "note": "rebuildable" }
 ```
 
@@ -194,17 +201,17 @@ The footer shows whether automatic backups are running.
 
 ```
 backup-code                                            the dashboard
-backup-code volume                                     register disks (Disks tab)
-backup-code init ssd                                   create an encrypted repository; the password goes to the keyring
-backup-code backup [set] [--to ssd]                    back up now
+backup-code disk                                       register and eject disks (Disks tab)
+backup-code init RED                                   set a storage up: encrypted (password to the keyring) or not; i in Disks
+backup-code backup [set] [--to RED]                    back up now
 backup-code backup --due                               whatever the schedule says is due
 backup-code preview projects                           what is included and left out, and why
-backup-code snapshots ssd                              list snapshots
+backup-code snapshots RED                              list snapshots
 backup-code diff                                       what changed between two snapshots
-backup-code restore ssd latest --set projects --target ~/restore
-backup-code check ssd [--read-data 10] [--compare 20]  verify
-backup-code forget ssd [-n]                            apply keep rules, prune unused data
-backup-code migrate photos                             move a set's snapshots after its encryption changed
+backup-code restore RED latest --set projects --target ~/restore
+backup-code check RED [--read-data 10] [--compare 20]  verify
+backup-code forget RED [-n]                            apply keep rules, prune unused data
+backup-code migrate photos                             move a set's snapshots after its storage's encryption changed
 backup-code storage rename A B                         rename a storage and its disk
 backup-code policy list|show|edit DIR                  per-folder .backup.json
 backup-code schedule install                           hourly job: launchd, systemd timer or Task Scheduler
@@ -277,7 +284,8 @@ macOS, Linux and Windows (amd64 and arm64).
 
 The first run moves what still has the old name (config, state, the hourly
 job, keyring entries, and the folders on each disk once it is plugged in).
-`$BAK_*` variables still work, and repositories are unchanged.
+`$BAK_*` variables still work, and repositories are unchanged. A config with
+the old `volumes` list is saved again with disk storages and `skip_disks`.
 
 ## Build
 

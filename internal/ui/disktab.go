@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 
@@ -20,7 +19,7 @@ import (
 
 // diskTab is the Disks tab: it detects mounted disks, refreshing every
 // two seconds so a disk plugged in meanwhile appears, and registers the
-// ones the user picks (backup-code volume opens the dashboard there).
+// ones the user picks (backup-code disk opens the dashboard there).
 type diskTab struct {
 	step   int // stepPick, stepForm, stepConfirm, stepDone
 	disks  []diskRow
@@ -34,6 +33,8 @@ type diskTab struct {
 	closed bool // registered: the tab starts over with a fresh list
 	gen    int  // scan loop generation; older loops stop
 
+	setup    *diskSetup      // a storage being set up (i)
+	note     string          // what is under way (ejecting…)
 	renaming string          // the storage being renamed, while its new name is typed
 	newName  textinput.Model // that new name
 	changed  string          // the config changed: what to say (the dashboard reloads it)
@@ -52,17 +53,17 @@ func (d diskRow) isNew() bool { return d.reason == "" }
 
 type diskRow struct {
 	in         volume.Info
-	registered string // volume name if already registered
+	registered string // the disk's name if backup-code knows it: its storage, or skip disk
 	reason     string // why it cannot be picked
 	picked     bool
-	media      bool // register as backup media, not as a backup-code destination
+	media      bool // register as a skip disk, not as a backup-code storage
 	hasRepo    bool // a backup-code repository already exists in <mount>/bak
 	offline    bool // registered, not plugged in
-	isMedia    bool // registered as backup media
+	isMedia    bool // a skip disk
 }
 
-// volForm registers one disk. The name is used for both the volume and the
-// storage created on it, so there is one name to remember.
+// volForm registers one disk, under one name: the disk's, given to the
+// storage made on it.
 type volForm struct {
 	disk  diskRow
 	media bool
@@ -80,6 +81,29 @@ const (
 	fName = iota
 	fPath
 )
+
+// knownDisk gives the name backup-code knows a disk by, and whether it is a
+// skip disk; "" for a disk it does not know.
+func knownDisk(c *cfg.Config, uuid string) (name string, skip bool) {
+	if n := c.SkipDiskOf(uuid); n != "" {
+		return n, true
+	}
+	if ns := c.StoragesOn(uuid); len(ns) > 0 {
+		return ns[0], false
+	}
+	return "", false
+}
+
+// diskUUID gives the UUID of a known disk, by name.
+func diskUUID(c *cfg.Config, name string) string {
+	if d := c.SkipDisks[name]; d != nil {
+		return d.UUID
+	}
+	if st := c.Storages[name]; st.OnDisk() {
+		return st.UUID
+	}
+	return ""
+}
 
 func (w *diskTab) init() tea.Cmd { w.gen++; return w.scan(true) }
 
@@ -99,15 +123,8 @@ func (w *diskTab) scan(now bool) tea.Cmd {
 		for _, in := range volume.Mounted() {
 			r := diskRow{in: in}
 			if c != nil {
-				for n, v := range c.Volumes {
-					if strings.EqualFold(v.UUID, in.UUID) {
-						seen[n] = true
-						r.registered = n
-						if v.BackupMedia {
-							r.isMedia = true
-						}
-					}
-				}
+				r.registered, r.isMedia = knownDisk(c, in.UUID)
+				seen[strings.ToUpper(in.UUID)] = true
 			}
 			switch {
 			case !in.External:
@@ -127,19 +144,16 @@ func (w *diskTab) scan(now bool) tea.Cmd {
 			}
 			rows = append(rows, r)
 		}
-		if c != nil { // registered disks that are not plugged in
-			var names []string
-			for n := range c.Volumes {
-				if !seen[n] {
-					names = append(names, n)
+		if c != nil { // known disks that are not plugged in
+			for _, n := range c.DiskNames() {
+				uuid := diskUUID(c, n)
+				if seen[strings.ToUpper(uuid)] {
+					continue
 				}
-			}
-			sort.Strings(names)
-			for _, n := range names {
-				v := c.Volumes[n]
-				row := diskRow{in: volume.Info{Name: v.Label, UUID: v.UUID}, registered: n,
-					reason: "OFFLINE", offline: true, isMedia: v.BackupMedia}
-				rows = append(rows, row)
+				seen[strings.ToUpper(uuid)] = true
+				_, media := knownDisk(c, uuid)
+				rows = append(rows, diskRow{in: volume.Info{Name: n, UUID: uuid}, registered: n,
+					reason: "OFFLINE", offline: true, isMedia: media})
 			}
 		}
 		return diskScanMsg{gen, rows, renamed}
@@ -174,8 +188,24 @@ func (w *diskTab) update(msg tea.Msg) tea.Cmd {
 			w.cursor = max(0, len(w.disks)-1)
 		}
 		return w.scan(false)
+	case diskDoneMsg:
+		w.setup, w.note = nil, ""
+		if msg.err != nil {
+			w.err = msg.err.Error()
+		} else {
+			w.changed = msg.done
+		}
+		return w.scan(true)
 	case tea.KeyMsg:
 		w.err = ""
+		if w.setup != nil {
+			cmd, done, problem := w.setup.key(msg)
+			if done {
+				w.setup = nil
+			}
+			w.err = problem
+			return cmd
+		}
 		if w.renaming != "" {
 			return w.keyRename(msg)
 		}
@@ -209,7 +239,7 @@ func (w *diskTab) keyPick(k tea.KeyMsg) tea.Cmd {
 			switch {
 			case d.reason != "":
 				w.err = d.in.Name + ": " + d.reason
-			case k.String() == "m": // backup media: remembered, never backed up
+			case k.String() == "m": // a skip disk: remembered, never backed up
 				d.media = !d.media
 				d.picked = d.media
 			default:
@@ -219,6 +249,10 @@ func (w *diskTab) keyPick(k tea.KeyMsg) tea.Cmd {
 		}
 	case "n":
 		return w.startRename()
+	case "i":
+		return w.startSetup()
+	case "e":
+		return w.eject()
 	case "enter":
 		w.forms = nil
 		for _, d := range w.disks {
@@ -264,7 +298,7 @@ func diskName(label string, others []*volForm) string {
 				return true
 			}
 		}
-		return c != nil && (c.Volumes[n] != nil || c.Storages[n] != nil)
+		return c != nil && (c.SkipDisks[n] != nil || c.Storages[n] != nil)
 	}
 	name := base
 	for i := 2; taken(name); i++ {
@@ -370,7 +404,7 @@ func (w *diskTab) validate(i int) error {
 	if p := cfg.NameProblem(name); p != "" {
 		return fmt.Errorf("name %q: %s", name, p)
 	}
-	if c != nil && (c.Volumes[name] != nil || (!f.media && c.Storages[name] != nil)) {
+	if c != nil && (c.SkipDisks[name] != nil || c.Storages[name] != nil) {
 		return fmt.Errorf("the name %q is already used", name)
 	}
 	for j, o := range w.forms {
@@ -413,9 +447,6 @@ func (w *diskTab) save() error {
 		}
 		c = &cfg.Config{Storages: map[string]*cfg.Storage{}, Sets: map[string]*cfg.Set{}}
 	}
-	if c.Volumes == nil {
-		c.Volumes = map[string]*cfg.Volume{}
-	}
 	if c.Storages == nil {
 		c.Storages = map[string]*cfg.Storage{}
 	}
@@ -431,13 +462,20 @@ func (w *diskTab) save() error {
 	for _, f := range w.forms {
 		in := f.disk.in
 		name := f.name.Value()
-		c.Volumes[name] = &cfg.Volume{UUID: in.UUID, Label: in.Name, Size: in.Size, Added: time.Now(), BackupMedia: f.media}
 		if f.media {
-			w.result = append(w.result, fmt.Sprintf("%s  ← %s (%s): backup media, never backed up", name, in.Name, ops.HumanBytes(in.Size)))
+			if c.SkipDisks == nil {
+				c.SkipDisks = map[string]*cfg.Disk{}
+			}
+			c.SkipDisks[name] = &cfg.Disk{UUID: in.UUID, Size: in.Size, Added: time.Now()}
+			w.result = append(w.result, fmt.Sprintf("%s  ← %s (%s): holds backups, never backed up", name, in.Name, ops.HumanBytes(in.Size)))
 			continue
 		}
 		p := strings.Trim(f.path.Value(), "/")
-		c.Storages[name] = &cfg.Storage{Type: "local", Volume: name, Path: p}
+		st := &cfg.Storage{Type: "disk", UUID: in.UUID, Size: in.Size, Added: time.Now()}
+		if p != cfg.Name {
+			st.Path = p // the default needs no saying
+		}
+		c.Storages[name] = st
 		line := fmt.Sprintf("%s  ← %s/%s (%s)", name, in.Name, p, ops.HumanBytes(in.Size))
 		if f.disk.hasRepo && p == cfg.Name {
 			w.next = append(w.next, fmt.Sprintf("backup-code init is not needed for %s: it already holds a backup-code repository", name))
@@ -471,7 +509,7 @@ func (w *diskTab) view(width int) string {
 		}
 		if f.media {
 			row(fName, "name", f.name.View())
-			b.WriteString("\n  " + sDim.Render("Backup media: backup-code remembers this disk and never backs it up or suggests it.") + "\n")
+			b.WriteString("\n  " + sDim.Render("Skip disk: it holds backups, so backup-code remembers it and never backs it up or suggests it.") + "\n")
 		} else {
 			row(fName, "name", f.name.View())
 			row(fPath, "folder on disk", f.path.View())
@@ -481,7 +519,7 @@ func (w *diskTab) view(width int) string {
 		b.WriteString(sBold.Render("Add to "+cfg.Path()) + "\n\n")
 		for _, f := range w.forms {
 			if f.media {
-				b.WriteString("  " + sBold.Render(f.name.Value()) + sDim.Render(fmt.Sprintf(" = %s, backup media  (uuid %s)", f.disk.in.Name, f.disk.in.UUID)) + "\n")
+				b.WriteString("  " + sBold.Render(f.name.Value()) + sDim.Render(fmt.Sprintf(" = %s, skip disk: holds backups  (uuid %s)", f.disk.in.Name, f.disk.in.UUID)) + "\n")
 				continue
 			}
 			b.WriteString("  " + sBold.Render(f.name.Value()) + sDim.Render(fmt.Sprintf(" → %s/%s  (uuid %s)",
@@ -510,6 +548,63 @@ func (w *diskTab) view(width int) string {
 
 // startRename asks for a new name for the storage on the selected disk.
 // The disk is renamed with it, so the two never differ.
+// eject ejects the selected disk so it can be unplugged: through its
+// registration when it has one, so a backup writing to it is waited for.
+func (w *diskTab) eject() tea.Cmd {
+	if len(w.disks) == 0 || w.disks[w.cursor].offline {
+		return nil
+	}
+	d := w.disks[w.cursor]
+	name := d.in.Name
+	if d.registered != "" {
+		name = d.registered
+	}
+	w.note = "ejecting " + name + "…"
+	return func() tea.Msg {
+		var err error
+		if c, _ := cfg.Load(); c != nil && d.registered != "" {
+			err = ops.EjectDisk(c, d.registered)
+		} else {
+			err = volume.Eject(d.in.Mount)
+		}
+		if err != nil {
+			return diskDoneMsg{err: err}
+		}
+		ops.Journal("dashboard", "disk %s ejected", name)
+		return diskDoneMsg{done: "✓ " + name + " ejected: it can be unplugged"}
+	}
+}
+
+// startSetup opens the setup form for the selected disk's storage.
+func (w *diskTab) startSetup() tea.Cmd {
+	if len(w.disks) == 0 {
+		return nil
+	}
+	d := w.disks[w.cursor]
+	c, _ := cfg.Load()
+	var storages []string
+	if c != nil {
+		storages = c.StoragesOn(d.in.UUID)
+	}
+	switch {
+	case d.registered == "" || d.isMedia:
+		w.err = "register it for backups first (enter)"
+	case d.offline:
+		w.err = "plug it in to set it up"
+	case len(storages) != 1:
+		w.err = "set up each storage on it with: backup-code init <storage>"
+	case ops.Setup(c, storages[0]) == "password":
+		w.err = "storage " + storages[0] + " is encrypted already"
+	case ops.Setup(c, storages[0]) == "none" || len(ops.RequireEncrypted(c, storages[0])) > 0: // straight to the password
+		w.setup = newDiskSetup(storages[0])
+		w.setup.addPassword = true
+		return w.setup.focus(1)
+	default:
+		w.setup = newDiskSetup(storages[0])
+	}
+	return nil
+}
+
 func (w *diskTab) startRename() tea.Cmd {
 	if len(w.disks) == 0 {
 		return nil
@@ -517,8 +612,8 @@ func (w *diskTab) startRename() tea.Cmd {
 	d := w.disks[w.cursor]
 	c, _ := cfg.Load()
 	storage := ""
-	if c != nil {
-		storage = ops.StorageOn(c, d.registered)
+	if c != nil && len(c.StoragesOn(d.in.UUID)) == 1 {
+		storage = c.StoragesOn(d.in.UUID)[0]
 	}
 	switch {
 	case d.registered == "":

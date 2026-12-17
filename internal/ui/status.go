@@ -198,7 +198,7 @@ func (v *statusView) view(m *model) string {
 		} else {
 			b.WriteString("\n " + help("p", "edit .backup.json", "esc", "back to sets", "b", "back up this set now", "r", "rescan"))
 		}
-	} else if v.cursor < len(rows) && ops.NeedsMigration(m.cfg, rows[v.cursor].Set, rows[v.cursor].Run) {
+	} else if v.cursor < len(rows) && ops.NeedsMigration(m.cfg, rows[v.cursor].Storage, rows[v.cursor].Run) {
 		b.WriteString("\n " + help("M", "migrate its snapshots", "c", "check", "r", "rescan"))
 	} else {
 		b.WriteString("\n " + help("b", "back up this set now", "B", "back up everything now", "c", "check", "p", "prune", "r", "rescan"))
@@ -351,7 +351,7 @@ func (v *statusView) detailView(m *model, r Row, width int) string {
 	}
 	kv("every", sDim.Render(r.Pair.Target.Schedule))
 	kv("keeps", sDim.Render(r.Pair.Target.Keep.String())) // the storage is in the panel's title
-	if set.Open() {                                       // encrypted is the default: only the exception is said
+	if m.cfg.Storages[r.Storage].Open() {                 // encrypted is the default: only the exception is said
 		val := sWarn.Render("no")
 		if dir, err := ops.LatestDir(m.cfg, r.Storage, r.Set); err == nil && dir != "" {
 			val += sDim.Render(" | readable copy " + tilde(dir))
@@ -485,15 +485,30 @@ var (
 	sYou = lipgloss.NewStyle().Foreground(cText).Background(lipgloss.AdaptiveColor{Light: "#F0F0F0", Dark: "#2E2E2E"})
 )
 
-// badge draws a short status word on a coloured background.
-// offlineLabel is how a storage that cannot be reached is named everywhere.
-func offlineLabel(storage string) string {
-	return offlineBadge() + " " + sDim.Render("storage ") + sBold.Render(storage)
+// storageLabel is how a storage is named everywhere: its badge when it is
+// a disk or cannot be reached (kind "connected" or "offline"), the word
+// storage, and its name.
+func storageLabel(name, kind string) string {
+	head := ""
+	switch kind {
+	case "offline":
+		head = offlineBadge() + " "
+	case "connected":
+		head = connectedBadge() + " "
+	}
+	return head + sDim.Render("storage ") + sBold.Render(name)
 }
+
+// offlineLabel names a storage that cannot be reached.
+func offlineLabel(storage string) string { return storageLabel(storage, "offline") }
 
 // offlineBadge marks a storage or disk that cannot be reached now.
 func offlineBadge() string { return badge("OFFLINE", cGrey) }
 
+// connectedBadge marks a disk that is plugged in.
+func connectedBadge() string { return badge("CONNECTED", cOK) }
+
+// badge draws a short status word on a coloured background.
 func badge(word string, bg lipgloss.TerminalColor) string {
 	return lipgloss.NewStyle().Bold(true).Padding(0, 1).
 		Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#16161E"}).Background(bg).Render(word)

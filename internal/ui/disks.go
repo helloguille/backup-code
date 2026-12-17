@@ -69,19 +69,35 @@ func (m *model) disksView() string {
 	b.WriteString(indent(lipgloss.JoinHorizontal(lipgloss.Top, leftCol, " ", right), " ") + "\n")
 	if w.err != "" {
 		b.WriteString(" " + sFail.Render(w.err) + "\n")
+	} else if w.note != "" {
+		b.WriteString(" " + sDim.Render(w.note) + "\n")
 	}
 	d := w.disks[w.cursor]
+	if w.setup != nil {
+		b.WriteString(w.setup.view())
+		return b.String()
+	}
 	if w.renaming != "" {
 		b.WriteString(" " + sDim.Render("new name for storage and disk ") + w.newName.View() + "   " + help("enter", "rename both", "esc", "cancel"))
 		return b.String()
 	}
-	if d.isNew() { // not registered yet
-		b.WriteString(" " + help("↑↓", "select", "enter", "register it for backups", "m", "it holds backups (never back it up)"))
-	} else if d.registered != "" && !d.isMedia {
-		b.WriteString(" " + help("↑↓", "select", "n", "rename (storage and disk)"))
-	} else {
-		b.WriteString(" " + help("↑↓", "select"))
+	keys := []string{"↑↓", "select"}
+	storage := d.registered != "" && !d.isMedia
+	switch {
+	case d.isNew(): // not registered yet
+		keys = append(keys, "enter", "register it for backups", "m", "it holds backups (never back it up)")
+	case storage && !d.offline && ops.Setup(m.cfg, d.registered) == "":
+		keys = append(keys, "i", "set it up")
+	case storage && !d.offline && ops.Setup(m.cfg, d.registered) == "none":
+		keys = append(keys, "i", "add a password")
 	}
+	if storage {
+		keys = append(keys, "n", "rename (storage and disk)")
+	}
+	if !d.offline {
+		keys = append(keys, "e", "eject")
+	}
+	b.WriteString(" " + help(keys...))
 	return b.String()
 }
 
@@ -91,9 +107,9 @@ func diskBadge(d diskRow) string {
 	case d.offline:
 		return offlineBadge()
 	case d.isMedia || d.media:
-		return badge("BACKUP MEDIA", cGrey)
+		return badge("SKIPPED", cGrey)
 	case d.registered != "":
-		return badge("CONNECTED", cOK)
+		return connectedBadge()
 	case d.picked:
 		return badge("FOR BACKUPS", cAccent)
 	}
@@ -105,7 +121,10 @@ func diskBadge(d diskRow) string {
 func (m *model) diskDetail(d diskRow, width int) string {
 	var lines []string
 	add := func(k, v string) { lines = append(lines, sDim.Render(cell(k, 14))+v) }
-	storage := ops.StorageOn(m.cfg, d.registered)
+	storage := ""
+	if ns := m.cfg.StoragesOn(d.in.UUID); len(ns) == 1 {
+		storage = ns[0]
+	}
 	head := diskBadge(d) + "  "
 	if storage != "" { // named the way Overview names it; the disk has the same name
 		head += sDim.Render("storage ") + sBold.Render(storage)
@@ -143,7 +162,7 @@ func (m *model) diskDetail(d diskRow, width int) string {
 		sort.Slice(pairs, func(i, j int) bool { return pairs[i].Set < pairs[j].Set })
 		n := 0
 		for _, p := range pairs {
-			if s := m.cfg.Storages[p.Storage]; s == nil || s.Volume != d.registered || d.registered == "" {
+			if s := m.cfg.Storages[p.Storage]; !s.OnDisk() || !strings.EqualFold(s.UUID, d.in.UUID) {
 				continue
 			}
 			n++
@@ -151,17 +170,22 @@ func (m *model) diskDetail(d diskRow, width int) string {
 			if run := m.state.Runs[p.Key()]; run != nil && !run.LastSuccess.IsZero() {
 				last = Ago(now, run.LastSuccess)
 			}
-			if m.cfg.Sets[p.Set].Open() {
-				last += sDim.Render(" | ") + sWarn.Render("unencrypted")
-			}
 			add(p.Set, last)
 		}
 		if n == 0 {
 			add("none yet", sDim.Render("add storage "+storage+" to a set's targets"))
 		}
 		if s := m.cfg.Storages[storage]; s != nil && !d.offline {
-			if p, err := ops.LocalPath(m.cfg, s); err == nil {
+			if p, err := ops.LocalPath(s); err == nil {
 				add("folder", tilde(p))
+			}
+			switch ops.Setup(m.cfg, storage) {
+			case "password":
+				add("encrypted", "yes")
+			case "none":
+				add("encrypted", "no")
+			default:
+				add("set up", sWarn.Render("not yet")+sDim.Render(" | press i"))
 			}
 		}
 	}
@@ -174,13 +198,18 @@ func (m *model) diskDetail(d diskRow, width int) string {
 		add("mounted", tilde(d.in.Mount))
 	}
 	add("uuid", sDim.Render(d.in.UUID))
-	if v := m.cfg.Volumes[d.registered]; v != nil {
-		if !v.Added.IsZero() {
-			add("registered", v.Added.Local().Format("2006-01-02"))
-		}
-		if v.Note != "" {
-			add("note", v.Note)
-		}
+	var added time.Time
+	var note string
+	if st := m.cfg.Storages[d.registered]; st.OnDisk() {
+		added, note = st.Added, st.Note
+	} else if sd := m.cfg.SkipDisks[d.registered]; sd != nil {
+		added, note = sd.Added, sd.Note
+	}
+	if !added.IsZero() {
+		add("registered", added.Local().Format("2006-01-02"))
+	}
+	if note != "" {
+		add("note", note)
 	}
 	return strings.Join(lines, "\n")
 }

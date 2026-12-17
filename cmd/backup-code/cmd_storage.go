@@ -9,19 +9,16 @@ import (
 )
 
 func init() {
-	storage := &cobra.Command{Use: "storage", Short: "Manage storages"}
+	storage := &cobra.Command{Use: "storage", Short: "Rename storages"}
 	storage.AddCommand(&cobra.Command{
 		Use:   "rename <old> <new>",
-		Short: "Give a storage a new name (and its disk, so they stay one name)",
-		Long: `Renames a storage everywhere backup-code keeps its name: the config, the sets'
-targets, its Keychain password and its backup history. Snapshots are not
-touched.
-
-A storage alone on a disk carries the disk's name: the disk is renamed too
-(it must be plugged in), and when that cannot be done nothing changes.
-
-  backup-code storage rename archive Backups`,
-		Args: needArgs(2, 2),
+		Short: "Rename a storage, and its disk with it",
+		Long: `Renames a storage everywhere backup-code keeps its name: the config, the
+sets' targets, its keyring password and its history. Snapshots are not
+touched. A storage alone on a disk has the disk's name, so the disk is
+renamed too (it must be plugged in); if that fails, nothing changes.`,
+		Example: "backup-code storage rename {storage} Backups",
+		Args:    needArgs(2, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := loadConfig()
 			if err != nil {

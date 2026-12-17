@@ -2,50 +2,29 @@ package ops
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/helloguille/backup-code/internal/cfg"
 	"github.com/helloguille/backup-code/internal/volume"
 )
 
-// storagesOn lists the storages on a registered disk, by name.
-func storagesOn(c *cfg.Config, vol string) []string {
-	var names []string
-	for _, n := range c.StorageNames() {
-		if st := c.Storages[n]; vol != "" && st != nil && st.Type == "local" && st.Volume == vol {
-			names = append(names, n)
-		}
-	}
-	return names
-}
-
-// StorageOn gives the storage on a registered disk, or "" for a disk
-// with none (backup media) or with several.
-func StorageOn(c *cfg.Config, vol string) string {
-	if names := storagesOn(c, vol); len(names) == 1 {
-		return names[0]
-	}
-	return ""
-}
-
-// diskOf gives the registered disk a storage lives on, and whether it is
-// the only storage there: only then do the two share one name.
-func diskOf(c *cfg.Config, storage string) (key string, v *cfg.Volume, only bool) {
+// alone reports whether a storage is the only one on its disk: only then
+// do the two share one name.
+func alone(c *cfg.Config, storage string) bool {
 	st := c.Storages[storage]
-	if st == nil || st.Type != "local" || c.Volumes[st.Volume] == nil {
-		return "", nil, false
-	}
-	return st.Volume, c.Volumes[st.Volume], StorageOn(c, st.Volume) == storage
+	return st.OnDisk() && len(c.StoragesOn(st.UUID)) == 1
 }
 
 // RenameStorage gives a storage a new name everywhere backup-code keeps it: the
-// config (the storage, the sets' targets and the disk it lives on), its
-// Keychain password and its backup history. A storage on a disk carries
-// the disk's name, so the disk is renamed first, and when that cannot be
-// done (unplugged, not allowed) nothing changes. The snapshots are not
-// touched: a repository does not know its storage's name.
+// config (the storage and the sets' targets), its keyring password and its
+// backup history. A storage alone on a disk carries the disk's name, so the
+// disk is renamed first, and when that cannot be done (unplugged, not
+// allowed) nothing changes. The snapshots are not touched: a repository
+// does not know its storage's name.
 func RenameStorage(c *cfg.Config, old, name string) error {
-	if c.Storages[old] == nil {
+	st := c.Storages[old]
+	if st == nil {
 		return fmt.Errorf("no storage called %q (have: %s)", old, strings.Join(c.StorageNames(), ", "))
 	}
 	if p := cfg.NameProblem(name); p != "" {
@@ -54,14 +33,8 @@ func RenameStorage(c *cfg.Config, old, name string) error {
 	if name == old {
 		return nil
 	}
-	if c.Storages[name] != nil {
-		return fmt.Errorf("a storage called %q already exists", name)
-	}
-	volKey, vol, only := diskOf(c, old)
-	if vol != nil {
-		if o := c.Volumes[name]; o != nil && o != vol {
-			return fmt.Errorf("a disk called %q is already registered", name)
-		}
+	if c.Storages[name] != nil || c.SkipDisks[name] != nil {
+		return fmt.Errorf("the name %q is taken", name)
 	}
 	unlock, err := cfg.LockStorage(old)
 	if err != nil {
@@ -69,34 +42,27 @@ func RenameStorage(c *cfg.Config, old, name string) error {
 	}
 	defer unlock()
 
-	if vol != nil && only && vol.Label != name { // the disk first: if it says no, nothing changed
-		in, ok := volume.Find(vol.UUID)
+	if alone(c, old) { // the disk first: if it says no, nothing changed
+		in, ok := volume.Find(st.UUID)
 		if !ok {
-			return fmt.Errorf("plug in disk %s first: its name changes too, so the two stay one name", vol.Label)
+			return fmt.Errorf("plug in disk %s first: its name changes too, so the two stay one name", old)
 		}
 		if in.Name != name {
 			if err := volume.Rename(in.Mount, name); err != nil {
 				return err
 			}
 		}
-		vol.Label = name
 	}
 	if err := cfg.CopyPassword(old, name); err != nil {
-		return fmt.Errorf("copying the password in the Keychain: %w", err)
+		return fmt.Errorf("copying the password in the keyring: %w", err)
 	}
-
-	c.Storages[name] = c.Storages[old]
+	c.Storages[name] = st
 	delete(c.Storages, old)
 	for _, set := range c.Sets {
 		if set != nil && set.Targets[old] != nil {
 			set.Targets[name] = set.Targets[old]
 			delete(set.Targets, old)
 		}
-	}
-	if vol != nil && only && volKey != name { // the disk's entry carries the name too
-		c.Volumes[name] = vol
-		delete(c.Volumes, volKey)
-		c.Storages[name].Volume = name
 	}
 	if err := cfg.Save(c); err != nil {
 		cfg.DropPassword(name)
@@ -118,44 +84,34 @@ func RenameStorage(c *cfg.Config, old, name string) error {
 	return nil
 }
 
-// followDiskNames renames each storage that is alone on a disk after the
-// disk: its name now if it is plugged in (renamed in Finder meanwhile), or
-// the one it had when last seen. It returns what it renamed, as "old → new".
+// followDiskNames renames each plugged-in disk's storage, or skip disk,
+// after the disk, when it was renamed in Finder meanwhile. It returns what
+// it renamed, as "old → new".
 func followDiskNames(c *cfg.Config, source string) []string {
 	var done []string
 	for _, old := range c.StorageNames() {
-		_, vol, only := diskOf(c, old)
-		if vol == nil || !only {
+		st := c.Storages[old]
+		if !alone(c, old) {
 			continue
 		}
-		label := vol.Label
-		if in, ok := volume.Find(vol.UUID); ok {
-			label = in.Name
-			vol.Label = label // RenameStorage then has nothing to rename on the disk
-		}
-		if label == old || cfg.NameProblem(label) != "" || c.Storages[label] != nil {
+		in, ok := volume.Find(st.UUID)
+		if !ok || !free(c, in.Name) {
 			continue
 		}
-		if err := RenameStorage(c, old, label); err != nil {
+		if err := RenameStorage(c, old, in.Name); err != nil {
 			continue // busy (a backup is running): the next look tries again
 		}
-		Journal(source, "storage %s renamed %s, after its disk", old, label)
-		done = append(done, old+" → "+label)
+		Journal(source, "storage %s renamed %s, after its disk", old, in.Name)
+		done = append(done, old+" → "+in.Name)
 	}
-	// A disk without a storage (backup media) has only its entry to rename.
 	var moved []string
-	for _, key := range c.VolumeNames() {
-		v := c.Volumes[key]
-		if in, ok := volume.Find(v.UUID); ok {
-			v.Label = in.Name
+	for _, old := range keys(c.SkipDisks) {
+		d := c.SkipDisks[old]
+		if in, ok := volume.Find(d.UUID); ok && free(c, in.Name) {
+			c.SkipDisks[in.Name] = d
+			delete(c.SkipDisks, old)
+			moved = append(moved, old+" → "+in.Name)
 		}
-		if v.Label == key || len(storagesOn(c, key)) > 0 || cfg.NameProblem(v.Label) != "" ||
-			c.Volumes[v.Label] != nil || c.Storages[v.Label] != nil {
-			continue
-		}
-		c.Volumes[v.Label] = v
-		delete(c.Volumes, key)
-		moved = append(moved, key+" → "+v.Label)
 	}
 	if len(moved) > 0 && cfg.Save(c) == nil {
 		for _, m := range moved {
@@ -164,4 +120,44 @@ func followDiskNames(c *cfg.Config, source string) []string {
 		done = append(done, moved...)
 	}
 	return done
+}
+
+// free reports whether a disk's name can become a storage's or skip disk's.
+func free(c *cfg.Config, name string) bool {
+	return cfg.NameProblem(name) == "" && c.Storages[name] == nil && c.SkipDisks[name] == nil
+}
+
+func keys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// EjectDisk ejects a registered disk (a disk storage or a skip disk) so it
+// can be unplugged, once no backup-code run is writing to it.
+func EjectDisk(c *cfg.Config, name string) error {
+	var uuid string
+	switch {
+	case c.Storages[name].OnDisk():
+		uuid = c.Storages[name].UUID
+	case c.SkipDisks[name] != nil:
+		uuid = c.SkipDisks[name].UUID
+	default:
+		return fmt.Errorf("no disk called %q (have: %s)", name, strings.Join(c.DiskNames(), ", "))
+	}
+	in, ok := volume.Find(uuid)
+	if !ok {
+		return fmt.Errorf("disk %s is not plugged in", name)
+	}
+	for _, st := range c.StoragesOn(uuid) {
+		unlock, err := cfg.LockStorage(st)
+		if err != nil {
+			return fmt.Errorf("disk %s is in use: %w; eject it when that finishes", name, err)
+		}
+		defer unlock()
+	}
+	return volume.Eject(in.Mount)
 }

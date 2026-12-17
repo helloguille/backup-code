@@ -39,3 +39,25 @@ func TestHistoryRoundTrip(t *testing.T) {
 		t.Errorf("request lost content: %s", body)
 	}
 }
+
+// A dashboard note goes with a question only when it changed since the
+// conversation last got it, also after the conversation was restored.
+func TestNotesAreSentOnlyWhenChanged(t *testing.T) {
+	a := New(Hooks{})
+	if a.lastNote("<backups_run>") != "" {
+		t.Fatal("a new conversation has a note")
+	}
+	a.history = append(a.history, anthropic.NewBetaUserMessage(anthropic.NewBetaTextBlock("hi"),
+		anthropic.NewBetaTextBlock("<backups_run>one</backups_run>")))
+	raw, _ := json.Marshal(a.history[0])
+	a.Restore([]json.RawMessage{raw})
+	if got := a.lastNote("<backups_run>"); got != "<backups_run>one</backups_run>" {
+		t.Fatalf("restored: %q", got)
+	}
+	if a.lastNote("<dashboard_scan>") != "" {
+		t.Fatal("found a note that was never sent")
+	}
+	if got := scanTime.ReplaceAllString(`{"a":{"files":1,"scanned_at":"03:46"}}`, ""); got != `{"a":{"files":1}}` {
+		t.Fatalf("scan time kept: %s", got)
+	}
+}
