@@ -82,27 +82,6 @@ A full one:
 | `global_exclude` | Patterns left out of every set. |
 | `policies` | Whether `.backup.json` files in folders are read (a set can override it). |
 
-## How it stores data
-
-```
-config          encrypted: version, id, chunker polynomial
-keys/<id>       master key, encrypted with an Argon2id-derived key
-data/xx/<id>    packs: [encrypted blob]... [encrypted header] [header length]
-index/<id>      encrypted: blob to pack, offset, length
-snapshots/<id>  encrypted: time, set, paths, root tree, summary
-manifest.json   readable: which sets and snapshots are here (no file names)
-```
-
-The no-password repository (`<storage>-open`) has the same layout; its
-master key is wrapped with the passphrase `bak-open` instead of yours.
-
-- **Chunking**: Rabin content-defined chunks (512 KiB to 8 MiB), so an edit
-  uploads only the chunks around it.
-- **Encryption**: XChaCha20-Poly1305 per blob, bound to its ID. Blob IDs are
-  keyed BLAKE3, so the storage never sees content hashes. Compression: zstd.
-- **Incremental**: unchanged files (size, mtime, inode) reuse the previous
-  snapshot's chunks. Unchanged folders produce identical trees, which diff and
-  check skip.
 
 ## Verification
 
