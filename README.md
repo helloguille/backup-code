@@ -1,10 +1,10 @@
 # backup-code: Claude Code for backups
 
-Is my project backups? How about my photos?
+> Is my project backups? How about my photos?
 
-You tell it what matters in plain words. It writes the backup plan as a
-declarative config, shows you the diff, and once you say yes it keeps that plan
-true: 
+DEscribe what you want to backup. 
+
+It writes the backup plan as a declarative config, shows you the diff, and once you say yes it keeps that plan true: 
 
 - Deduplicated
 - Verified
