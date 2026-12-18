@@ -482,6 +482,9 @@ func (m *model) startNext() tea.Cmd {
 			if res, err = ops.Backup(ctx, c, j.Set, j.Storage, rj.prog, logf); err == nil {
 				s := res.Snapshot.Summary
 				msg = fmt.Sprintf("%d files, +%s stored, %d warnings", s.TotalFiles, ops.HumanBytes(s.BytesAdded), len(s.Warnings))
+				if res.Forgot > 0 {
+					msg += fmt.Sprintf(", %d older snapshots removed by the keep rules", res.Forgot)
+				}
 			}
 		case "check":
 			var res *checker.Result

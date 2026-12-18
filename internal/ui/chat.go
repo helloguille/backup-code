@@ -113,7 +113,7 @@ func (v *chatView) resize(w, h int) {
 	v.w, v.h = w, h
 	v.input.Width = w - 6
 	v.vp.Width = w - 2
-	v.vp.Height = h - 4
+	v.vp.Height = h - 5
 	v.render()
 }
 
@@ -128,6 +128,8 @@ func (v *chatView) update(m *model, msg tea.Msg) tea.Cmd {
 			v.entries = append(v.entries, chatEntry{who: "claude", text: msg.Text})
 		case "call":
 			v.entries = append(v.entries, chatEntry{who: "tool", id: msg.ID, text: msg.Tool + "(" + msg.Args + ")"})
+		case "note":
+			v.entries = append(v.entries, chatEntry{who: "note", text: msg.Text})
 		case "usage":
 			v.entries = append(v.entries, chatEntry{who: "usage", text: msg.Text})
 			v.session = v.session.Plus(*msg.Usage)
@@ -455,6 +457,11 @@ func (v *chatView) view(m *model) string {
 			assistant.Tokens(v.session.InputTotal()), assistant.Tokens(v.session.Output))
 	}
 	bottom += "\n " + sDim.Render(info)
+	if v.approval == nil && v.question == nil && !v.busy {
+		bottom += "\n " + help("ctrl+l", "new conversation", "ctrl+o", "earlier conversations")
+	} else {
+		bottom += "\n" // the same height, so the conversation does not jump
+	}
 	return lipgloss.NewStyle().PaddingLeft(1).Render(v.vp.View()) + "\n\n" + bottom
 }
 

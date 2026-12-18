@@ -20,8 +20,10 @@ type bucket struct {
 }
 
 // ApplyPolicy splits snapshots (one set) into those to keep and to remove.
-// Each rule keeps the newest snapshot of each of its last N periods; the most
-// recent snapshot is always kept.
+// Each rule keeps the newest snapshot of each of its last N periods. The two
+// most recent snapshots are always kept, so the latest backup can be
+// compared with the one before it (a weekly rule alone would keep only the
+// newest of the week); deduplication makes the extra one nearly free.
 func ApplyPolicy(list Snapshots, p ExpirePolicy) (keep, remove Snapshots) {
 	list = append(Snapshots(nil), list...)
 	list.SortNewestFirst()
@@ -38,7 +40,7 @@ func ApplyPolicy(list Snapshots, p ExpirePolicy) (keep, remove Snapshots) {
 	}
 	for i, sn := range list {
 		t := sn.Time.Local()
-		kept := i == 0
+		kept := i < 2
 		for _, b := range buckets {
 			if b.count <= 0 {
 				continue

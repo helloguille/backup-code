@@ -29,3 +29,14 @@ func TestApplyPolicy(t *testing.T) {
 		t.Error("empty policy must keep everything")
 	}
 }
+
+// Three backups in one week under a weekly rule: the newest two stay, so
+// the latest can be compared with the one before.
+func TestTheTwoNewestAreKept(t *testing.T) {
+	at := time.Date(2026, 12, 17, 3, 41, 0, 0, time.Local)
+	snaps := Snapshots{{Time: at}, {Time: at.Add(58 * time.Minute)}, {Time: at.Add(62 * time.Minute)}}
+	keep, remove := ApplyPolicy(snaps, ExpirePolicy{Weekly: 8, Monthly: 6})
+	if len(keep) != 2 || len(remove) != 1 || !remove[0].Time.Equal(at) {
+		t.Fatalf("kept %d, removed %d", len(keep), len(remove))
+	}
+}

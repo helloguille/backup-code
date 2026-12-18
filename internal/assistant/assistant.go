@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
 	"time"
 
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/anthropics/anthropic-sdk-go/v2/packages/param"
 
 	"github.com/helloguille/backup-code/internal/sched"
@@ -102,7 +104,7 @@ type Hooks struct {
 
 // Step is one visible event of an answer.
 type Step struct {
-	Kind  string // "text", "call" or "result"
+	Kind  string // "text", "call", "result", "usage" or "note"
 	ID    string // tool call id, links a result to its call
 	Tool  string
 	Args  string // compact arguments, e.g. set: projects
@@ -171,6 +173,7 @@ type Assistant struct {
 	client  anthropic.Client
 	hooks   Hooks
 	history []anthropic.BetaMessageParam
+	summary string  // a compacted conversation, until it is sent
 	cfgErr  error   // why the existing config did not load, for this answer
 	read    *string // the config file as get_config last returned it ("" when there was none)
 }
@@ -182,11 +185,36 @@ func New(h Hooks) *Assistant {
 	if h.Step == nil {
 		h.Step = func(Step) {}
 	}
-	return &Assistant{client: anthropic.NewClient(), hooks: h}
+	var opts []option.RequestOption
+	if key := KeyFromFile(); key != "" {
+		opts = append(opts, option.WithAPIKey(key))
+	}
+	return &Assistant{client: anthropic.NewClient(opts...), hooks: h}
+}
+
+// KeyFile holds backup-code's own Claude API key, so it needs none in the
+// shell and other programs do not share it: a line ANTHROPIC_API_KEY=…,
+// readable only by the user. Without it the usual sign-in is used
+// (ANTHROPIC_API_KEY, or ant auth login).
+func KeyFile() string { return filepath.Join(cfg.Dir(), "anthropic.env") }
+
+// KeyFromFile is the key in KeyFile, or "".
+func KeyFromFile() string {
+	b, err := os.ReadFile(KeyFile())
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimPrefix(strings.TrimSpace(line), "export ")
+		if v, ok := strings.CutPrefix(line, "ANTHROPIC_API_KEY="); ok {
+			return strings.Trim(v, `"'`)
+		}
+	}
+	return ""
 }
 
 // Reset forgets the conversation.
-func (a *Assistant) Reset() { a.history = nil }
+func (a *Assistant) Reset() { a.history, a.summary = nil, "" }
 
 // History returns the conversation as the API saw it, one JSON message each.
 // Call it only between answers.
@@ -202,10 +230,65 @@ func (a *Assistant) History() []json.RawMessage {
 	return out
 }
 
+// compactAt is the size of the history (its JSON) past which it is
+// compacted to a summary before the next question: about half the
+// conversation that showed it was needed, some 75k tokens.
+const compactAt = 300_000
+
+func (a *Assistant) historySize() int {
+	n := 0
+	for _, m := range a.history {
+		if b, err := json.Marshal(m); err == nil {
+			n += len(b)
+		}
+	}
+	return n
+}
+
+// compact asks Claude for a summary of the conversation that is enough to
+// go on from; the caller starts the history again with it. The request is
+// the usual one plus a question, so it reads the history from the cache.
+func (a *Assistant) compact(ctx context.Context, model string) (string, error) {
+	a.hooks.Activity("compacting the conversation…")
+	before := a.historySize()
+	msgs := append(a.history[:len(a.history):len(a.history)], anthropic.NewBetaUserMessage(anthropic.NewBetaTextBlock(
+		"The conversation is long: write a summary to continue from, instead of it. Do not call tools. "+
+			"Keep what the user wants and decided, what was changed (config, storages, sets, policies) and "+
+			"why, jobs started and how they ended, open questions and next steps, and the exact names and "+
+			"paths involved. Leave out what get_status, get_config or the dashboard notes show again anyway. "+
+			"Plain text, at most 400 words.")))
+	resp, err := a.client.Beta.Messages.New(ctx, anthropic.BetaMessageNewParams{
+		Model:        model,
+		MaxTokens:    4000,
+		System:       []anthropic.BetaTextBlockParam{{Text: systemPrompt}},
+		Tools:        toolDefs(),
+		Messages:     msgs,
+		CacheControl: anthropic.NewBetaCacheControlEphemeralParam(),
+	})
+	if err != nil {
+		return "", err
+	}
+	var summary strings.Builder
+	for _, block := range resp.Content {
+		if b, ok := block.AsAny().(anthropic.BetaTextBlock); ok {
+			summary.WriteString(b.Text)
+		}
+	}
+	if summary.Len() == 0 {
+		return "", errors.New("no summary")
+	}
+	var u Usage
+	u.add(resp)
+	a.hooks.Step(Step{Kind: "note", Text: fmt.Sprintf("conversation compacted to a summary (%s → %s), so each question sends less",
+		Tokens(int64(before/4)), Tokens(int64(summary.Len()/4)))})
+	a.hooks.Step(Step{Kind: "usage", Text: u.String(), Usage: &u})
+	return summary.String(), nil
+}
+
 // Restore continues a saved conversation. Each message is sent again byte
 // for byte as saved, so replayed thinking blocks stay valid.
 func (a *Assistant) Restore(msgs []json.RawMessage) {
-	a.history = a.history[:0]
+	a.history, a.summary = a.history[:0], ""
 	for _, m := range msgs {
 		a.history = append(a.history, param.Override[anthropic.BetaMessageParam](m))
 	}
@@ -226,7 +309,16 @@ func (a *Assistant) Ask(ctx context.Context, text string) (string, error) {
 		effort = c.Assistant.Effort
 	}
 
-	blocks := []anthropic.BetaContentBlockParamUnion{anthropic.NewBetaTextBlock(text), anthropic.NewBetaTextBlock(contextNote())}
+	var blocks []anthropic.BetaContentBlockParamUnion
+	if a.historySize() > compactAt { // every request sends the whole history: keep it small
+		if summary, err := a.compact(ctx, model); err == nil {
+			a.history, a.summary = nil, summary
+		}
+	}
+	if a.summary != "" && len(a.history) == 0 { // kept until a request with it succeeds
+		blocks = append(blocks, anthropic.NewBetaTextBlock("<earlier_conversation>"+a.summary+"</earlier_conversation>"))
+	}
+	blocks = append(blocks, anthropic.NewBetaTextBlock(text), anthropic.NewBetaTextBlock(contextNote()))
 	for _, note := range a.dashboardNotes(c) {
 		// What the user sees on screen right now, so answers match it without
 		// a slow rescan: each part only when it changed since this
@@ -271,6 +363,7 @@ func (a *Assistant) Ask(ctx context.Context, text string) (string, error) {
 			return "", explain(err)
 		}
 		usage.add(resp)
+		a.summary = "" // in the history now
 		// History is append-only: the response goes back exactly as received.
 		a.history = append(a.history, resp.ToParam())
 
@@ -317,7 +410,7 @@ func explain(err error) error {
 	if errors.As(err, &apierr) {
 		switch apierr.StatusCode {
 		case 401, 403:
-			return errors.New("Claude API: not signed in. Run `ant auth login` or set ANTHROPIC_API_KEY, then try again")
+			return errors.New("Claude API: not signed in. Run `ant auth login`, or put ANTHROPIC_API_KEY=… in " + KeyFile() + ", then try again")
 		case 429:
 			return errors.New("Claude API: rate limited, try again in a minute")
 		case 529, 503:
@@ -325,7 +418,7 @@ func explain(err error) error {
 		}
 	}
 	if strings.Contains(err.Error(), "credentials") || strings.Contains(err.Error(), "API key") {
-		return errors.New("Claude API: no credentials. Run `ant auth login` or set ANTHROPIC_API_KEY")
+		return errors.New("Claude API: no credentials. Run `ant auth login`, or put ANTHROPIC_API_KEY=… in " + KeyFile())
 	}
 	return fmt.Errorf("Claude API: %w", err)
 }
@@ -450,7 +543,11 @@ How backup-code works
   time the backup will actually start (the first hourly check after it is
   due), with its conditions. Answer "when will X be backed up next" with
   that time, not with NextRun alone.
-- Retention ("keep") runs after each backup, then unused data is pruned.
+- Retention ("keep") runs after each backup, then unused data is pruned. Each
+  rule keeps the newest snapshot of each of its last N periods, plus the two
+  newest snapshots always: with {"weekly": 8}, a third backup in the same week
+  removes the oldest of that week. When a snapshot is missing, this is why; say
+  so, and that "last": N or "daily": N keeps more.
 - Verification: "check" proves structure; with read_data it downloads and
   decrypts a share of the data; with compare it restores random unchanged files
   in memory and compares them with the disk. A monthly check runs automatically.
