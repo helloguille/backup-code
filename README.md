@@ -1,3 +1,12 @@
+```
+██████╗  █████╗  ██████╗██╗  ██╗██╗   ██╗██████╗        ██████╗ ██████╗ ██████╗ ███████╗
+██╔══██╗██╔══██╗██╔════╝██║ ██╔╝██║   ██║██╔══██╗      ██╔════╝██╔═══██╗██╔══██╗██╔════╝
+██████╔╝███████║██║     █████╔╝ ██║   ██║██████╔╝█████╗██║     ██║   ██║██║  ██║█████╗
+██╔══██╗██╔══██║██║     ██╔═██╗ ██║   ██║██╔═══╝ ╚════╝██║     ██║   ██║██║  ██║██╔══╝
+██████╔╝██║  ██║╚██████╗██║  ██╗╚██████╔╝██║           ╚██████╗╚██████╔╝██████╔╝███████╗
+╚═════╝ ╚═╝  ╚═╝ ╚═════╝╚═╝  ╚═╝ ╚═════╝ ╚═╝            ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝
+```
+
 # backup-code: Claude Code for backups
 
 > Is my project backups? How about my photos?
@@ -73,7 +82,7 @@ A full one:
 | Key | What it declares |
 |---|---|
 | `sets` | Named groups of folders and files (`include`), what to leave out (`exclude`), and where each goes (`targets`). |
-| `targets.<storage>` | `schedule`: `hourly`, `daily`, `weekly`, `monthly`, `yearly`, `manual` or a duration like `12h`. `keep`: a number, or `{"daily", "weekly", "monthly", "yearly"}` counts. |
+| `targets.<storage>` | `schedule`: `hourly`, `daily`, `weekly`, `monthly`, `yearly`, `manual` or a duration like `12h`. `keep`: a number (the last N), or `{"last", "hourly", "daily", "weekly", "monthly", "yearly"}` counts: each keeps the newest snapshot of its last N periods. The two newest snapshots are always kept, so a backup can be compared with the one before. |
 | `storages` | Where snapshots live: `disk` (an external disk), `local` (a folder), `sftp` (ssh-agent or `~/.ssh` keys, known_hosts checked), `gcs` (`gcloud auth application-default login`), `s3` (any S3-compatible service). Each has one name: a disk's own name, the bucket's or the host. |
 | `disk` storages | Found by `uuid` wherever the disk is mounted, so another disk with the same name is never written to. Renaming the storage renames the disk (`backup-code storage rename`, or **n** in Disks), and a disk renamed in Finder is followed. Backups go to a `backup-code` folder on it. |
 | `encrypted` | Set when a storage is set up (`backup-code init`, or **i** in Disks): `true` with a password, `false` readable by anyone with the storage. Every set going there follows it. |
@@ -98,3 +107,7 @@ files compared) on any storage not checked for 30 days.
 go build -o bin/backup-code ./cmd/backup-code && go test ./...
 GOOS=linux go build ./cmd/backup-code    GOOS=windows go build ./cmd/backup-code
 ```
+
+## License
+
+MIT, see [LICENSE](LICENSE).
