@@ -36,18 +36,10 @@ An example conversation in the Assistant tab:
 
 ## The config file
 
-<table>
-  <tr>
-    <td width="50%"><img src="docs/config.gif" alt="The config growing, set by set, shown as a staged diff in agentdiff"></td>
-    <td width="50%"><img src="docs/config.png" alt="The finished config as a diff in agentdiff"></td>
-  </tr>
-  <tr>
-    <td align="center">as the plan is written</td>
-    <td align="center">the result</td>
-  </tr>
-</table>
+![The config file, in a terminal](docs/config.png)
 
-A full one:
+<details>
+<summary>As text</summary>
 
 ```json
 {
@@ -77,6 +69,8 @@ A full one:
   }
 }
 ```
+
+</details>
 
 | Key | What it declares |
 |---|---|
