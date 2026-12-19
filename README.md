@@ -28,11 +28,10 @@ An example conversation in the Assistant tab:
 
 ## Declarative backups
 
-You don't write backup scripts or schedule commands. You declare what should be true ("my projects are on SSD_Blue, daily, without build folders") and backup-code works out the steps to get there and stay there.
+Declare what should be true ("user folder go to "SSD 1", daily, without build folders") in the plan file. 
 
-- **The config is the plan.** One file says what is backed up, where, and how often.
-- **Changes are diffs.** Every edit, yours or the assistant's, is shown as a diff before it applies.
-- **The plan is kept true.** backup-code compares the config with reality and fixes the difference.
+- The config is the plan.
+- hanges are diffs. Like in claude-code, is shown as a diff before it applies.
 
 ## The config file
 
