@@ -11,7 +11,7 @@
 
 > Is my project backups? How about my photos?
 
-DEscribe what you want to backup. 
+Describe what you want to backup. 
 
 It writes the backup plan as a declarative config, shows you the diff, and once you say yes it keeps that plan true: 
 
