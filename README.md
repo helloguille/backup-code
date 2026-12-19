@@ -24,10 +24,7 @@ backup-code
 
 An example conversation in the Assistant tab:
 
-```
-› back up my projects to the red disk every day, but not the build folders
-
-```
+> back up my projects to my SSD_Blue disk every day, but exclude the build and logs folders
 
 ## The config file
 
