@@ -33,8 +33,6 @@ Declare what should be true ("user folder go to "SSD 1", daily, without build fo
 - The config is the plan.
 - hanges are diffs. Like in claude-code, is shown as a diff before it applies.
 
-## The config file
-
 <img src="docs/config.png" alt="The config file, in a terminal" width="560">
 
 ## Build
