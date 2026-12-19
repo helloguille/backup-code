@@ -32,6 +32,7 @@ backup-code is one program for macOS, Linux and Windows. It needs [Go](https://g
 
 ```
 go install github.com/helloguille/backup-code/cmd/backup-code@latest
+backup-code
 ```
 
 This puts `backup-code` in Go's bin folder, `~/go/bin` (on Windows `%USERPROFILE%\go\bin`). If the command is not found, add that folder to your PATH:
@@ -40,7 +41,7 @@ This puts `backup-code` in Go's bin folder, `~/go/bin` (on Windows `%USERPROFILE
 export PATH="$PATH:$(go env GOPATH)/bin"    # in ~/.zshrc or ~/.bashrc
 ```
 
-Then run `backup-code` to open the dashboard.
+### Optional: Chat assistant
 
 The Assistant tab uses Claude, so it needs an Anthropic API key from [console.anthropic.com](https://console.anthropic.com). The first time, it asks for one: paste it there and it is kept in `~/.config/backup-code/anthropic.env`, only on your computer. `ANTHROPIC_API_KEY` or `ant auth login` work too. 
 
