@@ -149,13 +149,14 @@ func (v *planView) save(m *model) {
 		return
 	}
 	p := cfg.Path()
-	_ = os.WriteFile(p+".bak", []byte(v.loaded), 0o600) // the previous version, as Save keeps it
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, []byte(text), 0o600); err != nil {
-		v.err = err.Error()
+	// Never over a change made meanwhile (the assistant, the Disks tab, an
+	// editor): this text was written from an older file.
+	if now, err := os.ReadFile(p); err == nil && string(now) != v.loaded {
+		v.err = "the config file changed since it was opened here: copy your edits, leave the tab and come back to load it again"
+		m.flash = sFail.Render("✗ not saved: the file changed meanwhile")
 		return
 	}
-	if err := os.Rename(tmp, p); err != nil {
+	if err := cfg.WriteConfigFile([]byte(text)); err != nil {
 		v.err = err.Error()
 		return
 	}

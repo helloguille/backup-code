@@ -60,6 +60,9 @@ func setKey(c *cfg.Config, name string) string {
 // policyStorage is the storage whose view of .backup.json policies is shown.
 func policyStorage(set *cfg.Set) string {
 	s := ""
+	if set == nil { // renamed or removed meanwhile
+		return s
+	}
 	for st := range set.Targets {
 		if s == "" || st < s {
 			s = st

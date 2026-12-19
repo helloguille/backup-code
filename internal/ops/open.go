@@ -81,11 +81,7 @@ type Repo struct {
 // no-password one when a set uses it or it is there. The caller closes them.
 func Repos(ctx context.Context, c *cfg.Config, name string) ([]Repo, error) {
 	var out []Repo
-	closeAll := func() {
-		for _, r := range out {
-			r.Close()
-		}
-	}
+	closeAll := func() { closeRepos(out) }
 	if uses(c, name, false) || cfg.HasPassword(name) || !uses(c, name, true) {
 		repo, err := Open(ctx, c, name)
 		switch {
@@ -105,6 +101,12 @@ func Repos(ctx context.Context, c *cfg.Config, name string) ([]Repo, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+func closeRepos(repos []Repo) {
+	for _, r := range repos {
+		r.Close()
+	}
 }
 
 // Snapshots lists every snapshot on a storage, from both repositories,

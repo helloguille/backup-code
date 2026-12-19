@@ -111,8 +111,10 @@ func newChat(ctx context.Context) chatView {
 	return v
 }
 
-// typing reports whether keys should go to the input (not to global shortcuts).
-func (v *chatView) typing() bool { return v.approval == nil }
+// typing reports whether keys should go to the Assistant tab (not to global
+// shortcuts). Always: they are text, or the answer to an approval, whose
+// 1 and 2 would otherwise switch tabs.
+func (v *chatView) typing() bool { return true }
 
 func (v *chatView) resize(w, h int) {
 	v.w, v.h = w, h
@@ -362,6 +364,7 @@ func (v *chatView) recall(up bool) {
 func (v *chatView) decide(d assistant.Decision) {
 	a := v.approval
 	v.approval = nil
+	d.Note = withoutKey(d.Note)
 	word := "declined"
 	if d.Yes {
 		word, v.changed = "approved", true
@@ -784,4 +787,13 @@ func diffCounts(d string) (add, del int) {
 		}
 	}
 	return add, del
+}
+
+// withoutKey drops text that holds an API key before it enters the
+// conversation: it would be sent to the API and saved with the chat.
+func withoutKey(text string) string {
+	if assistant.LooksLikeKey(text) {
+		return "(left out: it held an API key)"
+	}
+	return text
 }

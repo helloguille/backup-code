@@ -96,6 +96,9 @@ func (a *Archiver) Snapshot(ctx context.Context, paths []string) (bak.ID, *bak.S
 		}
 	}
 	id, err := a.saveVirtual(ctx, "/", root)
+	if root.node != nil && root.node.Subtree != nil { // "/" itself is an include: its tree is the snapshot's
+		id, err = *root.node.Subtree, nil
+	}
 	if err != nil {
 		return bak.ID{}, nil, err
 	}
@@ -329,7 +332,11 @@ type vdir struct {
 }
 
 func (v *vdir) insert(path string, n *bak.Node) {
-	parts := strings.Split(strings.Trim(bak.SnapshotPath(path), "/"), "/")
+	parts := strings.FieldsFunc(bak.SnapshotPath(path), func(r rune) bool { return r == '/' })
+	if len(parts) > 0 {
+		// the name it has in the snapshot: a drive's root (D:\) is the folder D
+		n.Name = parts[len(parts)-1]
+	}
 	cur := v
 	for _, p := range parts {
 		next := cur.children[p]
@@ -360,8 +367,11 @@ func (a *Archiver) saveVirtual(ctx context.Context, path string, v *vdir) (bak.I
 		if err != nil {
 			return bak.ID{}, err
 		}
+		// A folder on the way to an include is a folder in the snapshot, also
+		// when it is a link on this system (/var and /tmp on macOS, /home on
+		// some Linux): stored as a link, nothing below it would be restored.
 		n := &bak.Node{Name: name, Type: bak.NodeDir, Mode: uint32(fs.ModeDir | 0o755), Subtree: &id}
-		if fi, err := os.Lstat(bak.LocalPath(p)); err == nil {
+		if fi, err := os.Stat(bak.LocalPath(p)); err == nil && fi.IsDir() {
 			n = nodeFromInfo(name, fi)
 			n.Subtree = &id
 		}

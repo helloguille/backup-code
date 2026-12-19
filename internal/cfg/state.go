@@ -99,11 +99,7 @@ func UpdateState(fn func(*State)) error {
 	if err != nil {
 		return err
 	}
-	tmp := statePath() + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, statePath())
+	return WritePrivate(statePath(), b)
 }
 
 // Run returns (creating) the run state for a pair.

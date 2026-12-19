@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/helloguille/backup-code/internal/bak"
 	"github.com/helloguille/backup-code/internal/cfg"
@@ -191,10 +192,8 @@ func pick(in *bufio.Reader, ask bool, title string, labels []string, def int) (i
 	}
 }
 
-func isTerminal(f *os.File) bool {
-	st, err := f.Stat()
-	return err == nil && st.Mode()&os.ModeCharDevice != 0
-}
+// isTerminal reports a real terminal (not a pipe, a file or /dev/null).
+func isTerminal(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }
 
 // storageWhere is a short hint of where a storage lives.
 func storageWhere(c *cfg.Config, name string) string {

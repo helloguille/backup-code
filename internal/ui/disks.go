@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -153,8 +154,8 @@ func (m *model) diskDetail(d diskRow, width int) string {
 		add("none", sDim.Render("it holds backups made elsewhere; backup-code never backs it up"))
 	case d.registered == "":
 		add("none", sDim.Render("register it (enter) to back up to it"))
-		if d.hasRepo {
-			add("found", sWarn.Render("a backup-code repository in "+tilde(d.in.Mount)+"/bak"))
+		if d.repoDir != "" {
+			add("found", sWarn.Render("a backup-code repository in "+tilde(filepath.Join(d.in.Mount, d.repoDir))))
 		}
 	default:
 		now := time.Now()

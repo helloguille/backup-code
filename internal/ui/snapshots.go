@@ -76,6 +76,9 @@ func (v *snapsView) activate(m *model) tea.Cmd {
 func (v *snapsView) update(m *model, msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case snapsLoadedMsg:
+		if msg.storage != v.current(m) { // a slower answer for the storage shown before
+			return nil
+		}
 		v.loading, v.loaded, v.list, v.err = false, msg.storage, msg.list, msg.err
 		v.cursor = min(v.cursor, max(len(v.list)-1, 0))
 		return v.reopen(m, 0)

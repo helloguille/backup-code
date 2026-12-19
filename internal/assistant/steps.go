@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/helloguille/backup-code/internal/ops"
 )
 
 // callArgs renders a tool's input compactly: set: projects, path: ~/code.
@@ -30,8 +32,8 @@ func callArgs(raw json.RawMessage) string {
 		default:
 			v = fmt.Sprint(x)
 		}
-		if k == "summary" && len(v) > 50 {
-			v = v[:49] + "…"
+		if r := []rune(v); k == "summary" && len(r) > 50 {
+			v = string(r[:49]) + "…"
 		}
 		parts = append(parts, k+": "+v)
 	}
@@ -80,10 +82,11 @@ func resultSummary(tool, out string, isErr bool) string {
 			return fmt.Sprintf("%v in %v files, %v left out (from the dashboard scan at %v)", b, num(x["files"]), num(x["left_out_count"]), x["scanned_at"])
 		}
 		if b, ok := x["Bytes"]; ok { // a fresh scan
-			return fmt.Sprintf("scanned: %s in %v files, %v left out", human(b), num(x["Files"]), num(x["ExcludedCount"]))
+			f, _ := b.(float64)
+			return fmt.Sprintf("scanned: %s in %v files, %v left out", ops.HumanBytes(int64(f)), num(x["Files"]), num(x["ExcludedCount"]))
 		}
-		if r, ok := x["registered"].(map[string]any); ok {
-			o, _ := x["unregistered_external"].([]any)
+		if r, ok := x["known"].(map[string]any); ok { // list_disks
+			o, _ := x["unknown_external"].([]any)
 			return fmt.Sprintf("%d registered disks, %d other external", len(r), len(o))
 		}
 		keys := make([]string, 0, len(x))
@@ -108,18 +111,4 @@ func num(v any) string {
 		return s
 	}
 	return fmt.Sprint(v)
-}
-
-func human(v any) string {
-	f, _ := v.(float64)
-	units := []string{"B", "KiB", "MiB", "GiB", "TiB"}
-	i := 0
-	for f >= 1024 && i < len(units)-1 {
-		f /= 1024
-		i++
-	}
-	if i == 0 {
-		return fmt.Sprintf("%.0f B", f)
-	}
-	return fmt.Sprintf("%.1f %s", f, units[i])
 }

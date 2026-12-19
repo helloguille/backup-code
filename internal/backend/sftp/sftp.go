@@ -33,6 +33,7 @@ type SFTP struct {
 }
 
 // Open connects to host ("user@host[:port]") and uses dir as repository root.
+// identity is a private key file ("" for the default ~/.ssh keys).
 func Open(host, dir, identity string, create bool) (*SFTP, error) {
 	usr, addr := splitHost(host)
 	home, _ := os.UserHomeDir()
@@ -73,6 +74,9 @@ func splitHost(h string) (usr, addr string) {
 	usr = ""
 	if u, err := user.Current(); err == nil {
 		usr = u.Username
+		if i := strings.LastIndex(usr, `\`); i >= 0 { // Windows: DOMAIN\user
+			usr = usr[i+1:]
+		}
 	}
 	if i := strings.LastIndex(h, "@"); i >= 0 {
 		usr, h = h[:i], h[i+1:]
@@ -96,7 +100,7 @@ func signers(identity string) func() ([]ssh.Signer, error) {
 		home, _ := os.UserHomeDir()
 		files := []string{filepath.Join(home, ".ssh", "id_ed25519"), filepath.Join(home, ".ssh", "id_rsa"), filepath.Join(home, ".ssh", "id_ecdsa")}
 		if identity != "" {
-			files = []string{strings.Replace(identity, "~", home, 1)}
+			files = []string{identity}
 		}
 		for _, f := range files {
 			pem, err := os.ReadFile(f)
@@ -137,7 +141,18 @@ func (b *SFTP) Save(_ context.Context, h backend.Handle, data []byte) error {
 		_ = b.client.Remove(tmp)
 		return err
 	}
-	return b.client.PosixRename(tmp, name)
+	if err := b.client.PosixRename(tmp, name); err != nil {
+		// a server without the posix-rename extension: plain rename, which
+		// does not replace (files are immutable, so a file there is the same)
+		if err2 := b.client.Rename(tmp, name); err2 != nil {
+			_ = b.client.Remove(tmp)
+			if _, statErr := b.client.Stat(name); statErr == nil {
+				return nil
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 func (b *SFTP) Load(_ context.Context, h backend.Handle, length int, offset int64) ([]byte, error) {

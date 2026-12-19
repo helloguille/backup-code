@@ -1,9 +1,22 @@
 package bak
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 )
+
+// CheckName reports a snapshot entry's name that cannot be written as one
+// file below a folder: empty, "." or "..", or holding a path separator (on
+// Windows also a drive or a reserved name like NUL). A backup never stores
+// such a name, so one means a damaged or forged snapshot; writing it could
+// land outside the folder being restored.
+func CheckName(name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") || strings.ContainsRune(name, filepath.Separator) || !filepath.IsLocal(name) {
+		return fmt.Errorf("unsafe file name %q in the snapshot", name)
+	}
+	return nil
+}
 
 // SnapshotPath turns a local absolute path into the slash path it has inside
 // a snapshot. On macOS and Linux they are the same; on Windows the drive

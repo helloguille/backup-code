@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -70,30 +71,42 @@ backup-code backup --due  # only what is due, as the hourly job does`,
 
 func backupOne(cmd *cobra.Command, c *cfg.Config, set, storage string) error {
 	prog := &archiver.Progress{}
-	done := make(chan struct{})
-	go func() { // a live progress line on terminals
+	// A live progress line, only on a terminal: in a file or a pipe the
+	// escape codes would be noise.
+	live := isTerminal(os.Stdout)
+	clearLine := func() {
+		if live {
+			fmt.Print("\r\033[K")
+		}
+	}
+	done, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
 		t := time.NewTicker(time.Second)
 		defer t.Stop()
 		for {
 			select {
 			case <-done:
-				fmt.Print("\r\033[K")
+				clearLine()
 				return
 			case <-t.C:
-				cur := prog.Current()
-				if len(cur) > 60 {
-					cur = "…" + cur[len(cur)-59:]
+				if !live {
+					continue
 				}
-				fmt.Printf("\r\033[K  %d files, %s read  %s", prog.Files.Load(), ops.HumanBytes(prog.BytesRead.Load()), cur)
+				cur := []rune(prog.Current())
+				if len(cur) > 60 {
+					cur = append([]rune("…"), cur[len(cur)-59:]...)
+				}
+				fmt.Printf("\r\033[K  %d files, %s read  %s", prog.Files.Load(), ops.HumanBytes(prog.BytesRead.Load()), string(cur))
 			}
 		}
 	}()
 	res, err := ops.Backup(cmd.Context(), c, set, storage, prog, func(f string, a ...any) {
-		fmt.Print("\r\033[K")
+		clearLine()
 		logf(f, a...)
 	})
 	close(done)
-	time.Sleep(10 * time.Millisecond)
+	<-stopped
 	if err != nil {
 		return err
 	}

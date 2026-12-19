@@ -2,10 +2,12 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/helloguille/backup-code/internal/sched"
@@ -103,7 +105,16 @@ type runningJob struct {
 	prog   *archiver.Progress
 	cancel context.CancelFunc
 	start  time.Time
-	line   string
+	line   atomic.Pointer[string] // written by the job, read by the footer
+}
+
+func (j *runningJob) say(s string) { j.line.Store(&s) }
+
+func (j *runningJob) said() string {
+	if s := j.line.Load(); s != nil {
+		return *s
+	}
+	return ""
 }
 
 type (
@@ -179,7 +190,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.job != nil && m.job.prog != nil {
 			p := m.job.prog
 			cur := p.Current()
-			m.job.line = fmt.Sprintf("%d files | %s read | %s", p.Files.Load(), ops.HumanBytes(p.BytesRead.Load()), cur)
+			m.job.say(fmt.Sprintf("%d files | %s read | %s", p.Files.Load(), ops.HumanBytes(p.BytesRead.Load()), cur))
 		}
 		if time.Since(m.autoAt) > 30*time.Second {
 			m.autoAt = time.Now()
@@ -240,9 +251,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.flash = sFail.Render(".backup.json: " + msg.err.Error())
 		}
-		if n := len(m.status.stack); n > 0 { // measure the folder again with its new policy
+		if m.cfg == nil { // the edit broke the config: nothing to measure with
+			m.status.stack = nil
+		} else if n := len(m.status.stack); n > 0 { // measure the folder again with its new policy
 			top := m.status.stack[n-1]
 			m.status.stack = m.status.stack[:n-1]
+			if top.excl != nil {
+				return m, m.status.openExcluded(m, *top.excl)
+			}
 			return m, m.status.openReport(m, top.path)
 		}
 	case spinner.TickMsg:
@@ -288,7 +304,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.flash = line
 		m.job = nil
 		m.reload()
-		m.confirm = msg.ask
+		if msg.ask != nil { // a question still open stays until it is answered
+			m.confirm = msg.ask
+		}
 		if msg.job.Kind == "backup" {
 			m.scanForce = true // files were read: the picture may have moved
 		}
@@ -314,14 +332,19 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, c
 	case tea.KeyMsg:
 		m.flash = "" // footer notices last until the next key
-		if q := m.confirm; q != nil {
-			m.confirm = nil
-			if msg.String() == "y" {
+		// A question in the footer (it removes snapshots) takes y, n or esc,
+		// and only when keys are not text being typed somewhere.
+		if q := m.confirm; q != nil && !m.typing() {
+			switch msg.String() {
+			case "y", "Y":
+				m.confirm = nil
 				m.enqueue(q.job)
-			} else {
+				return m, nil
+			case "n", "N", "esc":
+				m.confirm = nil
 				m.flash = "kept; remove them later with: backup-code migrate " + q.job.Set + " " + q.job.Storage + " --yes"
+				return m, nil
 			}
-			return m, nil
 		}
 		if c, handled := m.globalKey(msg); handled {
 			return m, c
@@ -373,10 +396,16 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(append(cmds, c)...)
 }
 
-func (m *model) globalKey(k tea.KeyMsg) (tea.Cmd, bool) {
-	typing := m.tab == tabAssistant && m.chat.typing() || // keys are text there:
-		m.tab == tabPlan && m.plan.editing || // only ctrl+c and shift+tab get past
+// typing reports whether keys are text on the open tab: only ctrl+c and
+// shift+tab get past.
+func (m *model) typing() bool {
+	return m.tab == tabAssistant && m.chat.typing() ||
+		m.tab == tabPlan && m.plan.editing ||
 		m.tab == tabDisks && m.disks != nil && (m.disks.step == stepForm || m.disks.renaming != "" || m.disks.setup != nil)
+}
+
+func (m *model) globalKey(k tea.KeyMsg) (tea.Cmd, bool) {
+	typing := m.typing()
 	switch k.String() {
 	case "ctrl+c":
 		if m.job != nil {
@@ -461,8 +490,10 @@ func jobLabel(j assistant.Job) string {
 func (m *model) startNext() tea.Cmd {
 	j := m.queue[0]
 	m.queue = m.queue[1:]
-	if m.cfg == nil {
-		return nil
+	if m.cfg == nil { // say so: the assistant may be waiting for this job
+		return func() tea.Msg {
+			return jobDoneMsg{job: j, err: errors.New("the config does not load: fix it in Plan first")}
+		}
 	}
 	ctx, cancel := context.WithCancel(m.ctx)
 	rj := &runningJob{job: j, cancel: cancel, start: time.Now()}
@@ -489,7 +520,7 @@ func (m *model) startNext() tea.Cmd {
 		case "check":
 			var res *checker.Result
 			res, err = ops.Verify(ctx, c, j.Storage, checker.Options{ReadDataPercent: 5, CompareFiles: 10,
-				Report: func(s string) { rj.line = s }})
+				Report: rj.say})
 			if err == nil {
 				msg = res.Summary()
 				if !res.OK() {
@@ -627,7 +658,7 @@ func (m *model) footerLeft() string {
 	}
 	if m.job != nil {
 		el := time.Since(m.job.start).Round(time.Second)
-		s := fmt.Sprintf("%s %s  %s  %s", m.spin.View(), sBold.Render(jobLabel(m.job.job)), sDim.Render(el.String()), sDim.Render(m.job.line))
+		s := fmt.Sprintf("%s %s  %s  %s", m.spin.View(), sBold.Render(jobLabel(m.job.job)), sDim.Render(el.String()), sDim.Render(m.job.said()))
 		if len(m.queue) > 0 {
 			s += sDim.Render(fmt.Sprintf("  (+%d queued)", len(m.queue)))
 		}

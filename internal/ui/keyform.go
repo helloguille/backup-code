@@ -53,6 +53,10 @@ func (f *keyForm) key(k tea.KeyMsg) (cmd tea.Cmd, done bool) {
 		if key == "" {
 			return nil, false
 		}
+		if strings.ContainsAny(key, " \t\r\n") { // not one key: nothing is sent anywhere
+			f.problem = "that is not one key: paste only the key (sk-ant-…)"
+			return nil, false
+		}
 		f.busy, f.problem = true, ""
 		return func() tea.Msg {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

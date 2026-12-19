@@ -2,17 +2,24 @@ package volume
 
 import (
 	"fmt"
-	"os/exec"
 	"path/filepath"
-	"strings"
+
+	"golang.org/x/sys/windows"
 )
 
-// Rename changes the label of the drive mounted at mount (E:\).
+// Rename changes the label of the drive mounted at mount (E:\). It calls
+// the system directly: a name never passes through a command line.
 func Rename(mount, name string) error {
-	drive := strings.TrimRight(filepath.VolumeName(mount), `\`)
-	out, err := exec.Command("cmd", "/c", "label", drive, name).CombinedOutput()
+	root, err := windows.UTF16PtrFromString(filepath.VolumeName(mount) + `\`)
 	if err != nil {
-		return fmt.Errorf("the disk could not be renamed (it may need an administrator): %s", strings.TrimSpace(string(out)))
+		return err
+	}
+	label, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return err
+	}
+	if err := windows.SetVolumeLabel(root, label); err != nil {
+		return fmt.Errorf("the disk could not be renamed (it may need an administrator, or the name is too long for its filesystem): %w", err)
 	}
 	Forget()
 	return nil

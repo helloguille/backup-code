@@ -2,10 +2,10 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 
 	"github.com/helloguille/backup-code/internal/bak"
+	"github.com/helloguille/backup-code/internal/cfg"
 
 	"github.com/spf13/cobra"
 
@@ -114,10 +114,7 @@ backup-code forget {storage}`,
 }
 
 func expand(p string) string {
-	if len(p) > 1 && p[:2] == "~/" {
-		h, _ := os.UserHomeDir()
-		p = filepath.Join(h, p[2:])
-	}
+	p = cfg.ExpandHome(p)
 	abs, err := filepath.Abs(p)
 	if err != nil {
 		return p

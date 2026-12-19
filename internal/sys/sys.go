@@ -22,7 +22,10 @@ func EditorCommand(file string) *exec.Cmd {
 		if ed == "" {
 			ed = "notepad"
 		}
-		f := strings.Fields(ed)
+		if _, err := exec.LookPath(ed); err == nil { // one program, even with spaces in its path
+			return exec.Command(ed, file)
+		}
+		f := strings.Fields(ed) // a program with arguments, like "code --wait"
 		return exec.Command(f[0], append(f[1:], file)...)
 	}
 	if ed == "" {
@@ -71,4 +74,16 @@ func OpenFolder(dir string) error {
 		return exec.Command("explorer", dir).Start()
 	}
 	return exec.Command("xdg-open", dir).Start()
+}
+
+// FileManager is what the system calls the program that shows disks and
+// folders, for messages: Finder, Explorer, or "your file manager".
+func FileManager() string {
+	switch runtime.GOOS {
+	case "darwin":
+		return "Finder"
+	case "windows":
+		return "Explorer"
+	}
+	return "your file manager"
 }

@@ -122,6 +122,9 @@ func (r *Repository) Prune(ctx context.Context, used bak.BlobSet, report func(st
 			if !used.Has(b.BlobHandle) || saved.Has(b.BlobHandle) {
 				continue
 			}
+			if uint64(b.Offset)+uint64(b.Length) > uint64(len(data)) {
+				return st, fmt.Errorf("pack %s is shorter than the index says; run `backup-code check`", id.Str())
+			}
 			plain, err := r.decodeBlob(b, data[b.Offset:b.Offset+b.Length])
 			if err != nil {
 				return st, err

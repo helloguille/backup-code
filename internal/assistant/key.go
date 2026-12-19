@@ -4,12 +4,13 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/config"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
+
+	"github.com/helloguille/backup-code/internal/cfg"
 )
 
 // ErrNoCredentials is wrapped by the errors of an answer that failed for
@@ -53,23 +54,7 @@ func CheckKey(ctx context.Context, key string) error {
 // SaveKey writes key to KeyFile, readable only by the user. The file is
 // replaced whole, so a half-written key is never read.
 func SaveKey(key string) error {
-	f := KeyFile()
-	if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
-		return err
-	}
-	tmp := f + ".tmp"
-	if err := os.WriteFile(tmp, []byte("ANTHROPIC_API_KEY="+key+"\n"), 0o600); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp, 0o600); err != nil { // WriteFile keeps an older file's mode
-		os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, f); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return nil
+	return cfg.WritePrivate(KeyFile(), []byte("ANTHROPIC_API_KEY="+key+"\n"))
 }
 
 // UseKey makes the next answers use key. Call it only between answers.

@@ -16,3 +16,16 @@ func TestSnapshotPath(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckName(t *testing.T) {
+	for _, ok := range []string{"a", "a.txt", ".git", "name with spaces", "…", "a..b"} {
+		if err := CheckName(ok); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", ".", "..", "a/b", "/a", "../a", "a\x00b"} {
+		if CheckName(bad) == nil {
+			t.Errorf("%q passed", bad)
+		}
+	}
+}

@@ -38,22 +38,16 @@ type savedEntry struct {
 
 func chatsDir() string { return filepath.Join(cfg.StateDir(), "chats") }
 
-func newChatID() string { return time.Now().Format("20060102-150405") }
+// newChatID names a chat by when it started; the fraction keeps two started
+// in one second apart.
+func newChatID() string { return time.Now().Format("20060102-150405.000") }
 
 func saveChat(c *savedChat) error {
-	if err := os.MkdirAll(chatsDir(), 0o700); err != nil {
-		return err
-	}
 	b, err := json.MarshalIndent(c, "", " ")
 	if err != nil {
 		return err
 	}
-	p := filepath.Join(chatsDir(), c.ID+".json")
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p)
+	return cfg.WritePrivate(filepath.Join(chatsDir(), c.ID+".json"), b)
 }
 
 func loadChat(id string) (*savedChat, error) {

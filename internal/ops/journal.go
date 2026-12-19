@@ -3,6 +3,7 @@ package ops
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -46,8 +47,15 @@ func Journal(source, format string, args ...any) {
 	}
 	defer f.Close()
 	for _, l := range strings.Split(line, "\n") {
-		fmt.Fprintf(f, "%s  %-9s  %s\n", time.Now().Format("2006-01-02 15:04:05"), source, l)
+		writeEntry(f, JournalEntry{At: time.Now(), Source: source, Text: l})
 	}
+}
+
+// journalTime is how a line's time is written; ReadJournal parses it back.
+const journalTime = "2006-01-02 15:04:05"
+
+func writeEntry(w io.Writer, e JournalEntry) {
+	fmt.Fprintf(w, "%s  %-9s  %s\n", e.At.Local().Format(journalTime), e.Source, e.Text)
 }
 
 // JournalEntry is one line of the journal.
@@ -75,11 +83,11 @@ func ReadJournal(n int) ([]JournalEntry, error) {
 		if len(l) < 21 {
 			continue
 		}
-		at, err := time.ParseInLocation("2006-01-02 15:04:05", l[:19], time.Local)
+		at, err := time.ParseInLocation(journalTime, l[:len(journalTime)], time.Local)
 		if err != nil {
 			continue
 		}
-		rest := strings.TrimLeft(l[19:], " ")
+		rest := strings.TrimLeft(l[len(journalTime):], " ")
 		src, text, _ := strings.Cut(rest, " ")
 		all = append(all, JournalEntry{At: at, Source: src, Text: strings.TrimLeft(text, " ")})
 		if len(all) > 2*n {
@@ -143,7 +151,7 @@ func SeedJournal(st *cfg.State) {
 		return
 	}
 	for _, e := range es {
-		fmt.Fprintf(f, "%s  %-9s  %s\n", e.At.Local().Format("2006-01-02 15:04:05"), e.Source, e.Text)
+		writeEntry(f, e)
 	}
 	if f.Close() == nil {
 		_ = os.Rename(tmp, JournalPath())

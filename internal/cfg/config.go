@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/helloguille/backup-code/internal/filter"
 )
 
 // Config is the whole of ~/.config/bak/config.json.
@@ -280,18 +282,37 @@ func Save(c *Config) error {
 	if err != nil {
 		return err
 	}
+	return WriteConfigFile(b)
+}
+
+// WriteConfigFile replaces the config file with text as it is (the Plan
+// tab keeps the user's own layout), keeping a .bak copy of the old one.
+func WriteConfigFile(text []byte) error {
 	p := Path()
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
-	}
 	if old, err := os.ReadFile(p); err == nil {
-		_ = os.WriteFile(p+".bak", old, 0o600)
+		_ = WritePrivate(p+".bak", old)
 	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	return WritePrivate(p, text)
+}
+
+// WritePrivate writes a file only its owner can read, whole or not at all:
+// to a temporary file first, renamed into place. Its folder is made too.
+func WritePrivate(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return os.Rename(tmp, p)
+	tmp := path + ".tmp"
+	err := os.WriteFile(tmp, data, 0o600)
+	if err == nil {
+		err = os.Chmod(tmp, 0o600) // WriteFile keeps the mode of a file left there
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
 }
 
 func (c *Config) Marshal() ([]byte, error) {
@@ -512,13 +533,7 @@ func (s Schedule) Next(last time.Time) time.Time {
 }
 
 // ExpandHome turns a leading ~ into the home folder.
-func ExpandHome(p string) string {
-	if p == "~" || strings.HasPrefix(p, "~/") {
-		h, _ := os.UserHomeDir()
-		return filepath.Join(h, strings.TrimPrefix(p, "~"))
-	}
-	return p
-}
+func ExpandHome(p string) string { return filter.ExpandHome(p) }
 
 // Example is the starter config `backup-code config` writes when there is none.
 const Example = `{

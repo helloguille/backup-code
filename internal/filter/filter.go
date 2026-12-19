@@ -78,7 +78,7 @@ func compile(base, raw string) (pattern, error) {
 	}
 	switch {
 	case strings.HasPrefix(s, "~/"):
-		p.base, p.anchored, s = "", true, filepath.ToSlash(expandHome(s))
+		p.base, p.anchored, s = "", true, filepath.ToSlash(ExpandHome(s))
 	case strings.HasPrefix(s, "/"):
 		p.anchored, s = true, strings.TrimLeft(s, "/")
 	case strings.Contains(s, "/"):
@@ -247,9 +247,15 @@ func (r *Rules) Why(abs string, isDir bool, size int64) (ok bool, rule, origin s
 	return false, "", ""
 }
 
-func expandHome(p string) string {
-	if h, err := userHome(); err == nil && (p == "~" || strings.HasPrefix(p, "~/")) {
-		return filepath.Join(h, strings.TrimPrefix(p, "~"))
+// ExpandHome turns a leading ~ into the home folder: ~, ~/x, and on
+// Windows ~\x too. Anything else, like ~name or a ~ further in, stays.
+func ExpandHome(p string) string {
+	if p != "~" && !strings.HasPrefix(p, "~/") && !(filepath.Separator == '\\' && strings.HasPrefix(p, `~\`)) {
+		return p
 	}
-	return p
+	h, err := userHome()
+	if err != nil {
+		return p
+	}
+	return filepath.Join(h, p[1:])
 }

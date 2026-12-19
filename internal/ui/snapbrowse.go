@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -49,8 +50,27 @@ type folderSizeMsg struct {
 	bytes, files int64
 }
 
+// errClosed: the browser was closed while something still read from it.
+var errClosed = errors.New("the snapshot was closed")
+
+// loadTree reads a tree from the browser's repository. Background work
+// outlives the browser (the selection moves on and closes it): then it
+// gets errClosed, never a repository that is gone.
+func (b *snapBrowser) loadTree(ctx context.Context, id bak.ID) (*bak.Tree, error) {
+	b.mu.Lock()
+	repo := b.repo
+	b.mu.Unlock()
+	if repo == nil {
+		return nil, errClosed
+	}
+	return repo.LoadTree(ctx, id)
+}
+
 // sizeFolders counts the folders of d, one after another, in the background.
 func (b *snapBrowser) sizeFolders(ctx context.Context, d *browseDir) tea.Cmd {
+	if d == nil {
+		return nil
+	}
 	var todo []string
 	var trees []bak.ID
 	for _, e := range d.entries {
@@ -67,7 +87,7 @@ func (b *snapBrowser) sizeFolders(ctx context.Context, d *browseDir) tea.Cmd {
 			var bytes, files int64
 			var walk func(id bak.ID)
 			walk = func(id bak.ID) {
-				t, err := b.repo.LoadTree(ctx, id)
+				t, err := b.loadTree(ctx, id)
 				if err != nil || ctx.Err() != nil {
 					return
 				}
@@ -233,7 +253,7 @@ func (b *snapBrowser) close() {
 
 // treeAt follows a slash path down a snapshot's trees.
 func (b *snapBrowser) treeAt(ctx context.Context, sn *bak.Snapshot, p string) (*bak.Tree, error) {
-	t, err := b.repo.LoadTree(ctx, sn.Tree)
+	t, err := b.loadTree(ctx, sn.Tree)
 	if err != nil {
 		return nil, err
 	}
@@ -245,7 +265,7 @@ func (b *snapBrowser) treeAt(ctx context.Context, sn *bak.Snapshot, p string) (*
 		if n == nil || n.Subtree == nil {
 			return nil, os.ErrNotExist
 		}
-		if t, err = b.repo.LoadTree(ctx, *n.Subtree); err != nil {
+		if t, err = b.loadTree(ctx, *n.Subtree); err != nil {
 			return nil, err
 		}
 	}
@@ -357,6 +377,13 @@ func (b *snapBrowser) update(m *model, k string) (tea.Cmd, bool) {
 		return b.openLatest(m), false
 	}
 	d := b.dir()
+	if d == nil || b.repo == nil { // it did not open: only the way back
+		switch k {
+		case "esc", "left", "h", "backspace":
+			return nil, true
+		}
+		return nil, false
+	}
 	vis := b.visible()
 	if b.atHead { // the whole snapshot is selected
 		switch k {
@@ -494,6 +521,9 @@ func (b *snapBrowser) restoreKey(m *model, k string) tea.Cmd {
 				}
 			}
 			if err := restorer.Restore(ctx, repo, sn, target, p, &st); err != nil {
+				if kept > 0 { // say where the current versions went
+					err = fmt.Errorf("%w; %d current files were kept, renamed with %s at the end", err, kept, stamp)
+				}
 				return restoreDoneMsg{err: err}
 			}
 			where := bak.LocalPath(p)

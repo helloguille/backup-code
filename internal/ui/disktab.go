@@ -14,6 +14,7 @@ import (
 
 	"github.com/helloguille/backup-code/internal/cfg"
 	"github.com/helloguille/backup-code/internal/ops"
+	"github.com/helloguille/backup-code/internal/sys"
 	"github.com/helloguille/backup-code/internal/volume"
 )
 
@@ -56,10 +57,10 @@ type diskRow struct {
 	registered string // the disk's name if backup-code knows it: its storage, or skip disk
 	reason     string // why it cannot be picked
 	picked     bool
-	media      bool // register as a skip disk, not as a backup-code storage
-	hasRepo    bool // a backup-code repository already exists in <mount>/bak
-	offline    bool // registered, not plugged in
-	isMedia    bool // a skip disk
+	media      bool   // register as a skip disk, not as a backup-code storage
+	repoDir    string // the folder on the disk that already holds a backup-code repository, or ""
+	offline    bool   // registered, not plugged in
+	isMedia    bool   // a skip disk
 }
 
 // volForm registers one disk, under one name: the disk's, given to the
@@ -136,10 +137,10 @@ func (w *diskTab) scan(now bool) tea.Cmd {
 			case !in.Writable:
 				r.reason = "read-only"
 			}
-			r.hasRepo = false // a repository already there, under this name or the old one
-			for _, dir := range []string{cfg.Name, "bak"} {
+			r.repoDir = "" // a repository already there, under this name or the old one
+			for _, dir := range []string{cfg.LegacyFolder, cfg.Name} {
 				if _, err := os.Stat(filepath.Join(in.Mount, dir, "config")); err == nil {
-					r.hasRepo = true
+					r.repoDir = dir
 				}
 			}
 			rows = append(rows, r)
@@ -195,7 +196,7 @@ func (w *diskTab) update(msg tea.Msg) tea.Cmd {
 		} else {
 			w.changed = msg.done
 		}
-		return w.scan(true)
+		return w.init() // a new look, ending the loop that ran before
 	case tea.KeyMsg:
 		w.err = ""
 		if w.setup != nil {
@@ -358,6 +359,7 @@ func (w *diskTab) keyForm(k tea.KeyMsg) tea.Cmd {
 			w.field = fName
 		} else {
 			w.step = stepPick
+			return tea.Batch(w.focus(), w.init()) // the list refreshes again
 		}
 		return w.focus()
 	case "up", "shift+tab":
@@ -415,8 +417,7 @@ func (w *diskTab) validate(i int) error {
 	if f.media {
 		return nil
 	}
-	p := strings.Trim(f.path.Value(), "/")
-	if p == "" || strings.Contains(p, "..") {
+	if diskFolder(f.path.Value()) == "" {
 		return errors.New("folder must be a path inside the disk, like backup-code")
 	}
 	return nil
@@ -454,7 +455,7 @@ func (w *diskTab) save() error {
 	for _, f := range w.forms { // one name: a name other than the disk's renames the disk
 		if in := f.disk.in; f.name.Value() != in.Name {
 			if err := volume.Rename(in.Mount, f.name.Value()); err != nil {
-				return fmt.Errorf("%s: %w (keep its name, or rename it in Finder first)", in.Name, err)
+				return fmt.Errorf("%s: %w (keep its name, or rename it in %s first)", in.Name, err, sys.FileManager())
 			}
 			f.disk.in.Name = f.name.Value()
 		}
@@ -470,14 +471,14 @@ func (w *diskTab) save() error {
 			w.result = append(w.result, fmt.Sprintf("%s  ← %s (%s): holds backups, never backed up", name, in.Name, ops.HumanBytes(in.Size)))
 			continue
 		}
-		p := strings.Trim(f.path.Value(), "/")
+		p := diskFolder(f.path.Value())
 		st := &cfg.Storage{Type: "disk", UUID: in.UUID, Size: in.Size, Added: time.Now()}
 		if p != cfg.Name {
 			st.Path = p // the default needs no saying
 		}
 		c.Storages[name] = st
 		line := fmt.Sprintf("%s  ← %s/%s (%s)", name, in.Name, p, ops.HumanBytes(in.Size))
-		if f.disk.hasRepo && p == cfg.Name {
+		if f.disk.repoDir != "" && p == f.disk.repoDir {
 			w.next = append(w.next, fmt.Sprintf("backup-code init is not needed for %s: it already holds a backup-code repository", name))
 		} else {
 			w.next = append(w.next, "backup-code init "+name)
@@ -620,7 +621,7 @@ func (w *diskTab) startRename() tea.Cmd {
 		w.err = "register it first (enter): it keeps its own name"
 		return nil
 	case storage == "":
-		w.err = "rename it in Finder: backup-code follows its new name"
+		w.err = "rename it in " + sys.FileManager() + ": backup-code follows its new name"
 		return nil
 	case d.offline:
 		w.err = "plug it in to rename it: the disk's name changes too"
@@ -653,9 +654,21 @@ func (w *diskTab) keyRename(k tea.KeyMsg) tea.Cmd {
 		}
 		ops.Journal("dashboard", "storage %s renamed %s", old, name)
 		w.renaming, w.changed = "", "✓ "+old+" is now "+name+", the disk too"
-		return w.scan(true)
+		return w.init()
 	}
 	var cmd tea.Cmd
 	w.newName, cmd = w.newName.Update(k)
 	return cmd
+}
+
+// diskFolder is the folder typed for a disk's backups as a clean path
+// inside the disk, or "" when it is not one (empty, absolute, or leaving
+// the disk with ..). Both / and the system's own separator are taken.
+func diskFolder(typed string) string {
+	p := filepath.Clean(filepath.FromSlash(strings.TrimSpace(typed)))
+	p = strings.Trim(p, string(filepath.Separator))
+	if p == "" || p == "." || !filepath.IsLocal(p) {
+		return ""
+	}
+	return p
 }

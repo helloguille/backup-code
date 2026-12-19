@@ -29,8 +29,11 @@ func (c *Config) upgrade() {
 	}
 	used := map[string]bool{}
 	for _, s := range c.Storages {
+		if s == nil || s.Type != "local" || s.Volume == "" {
+			continue
+		}
 		v := c.Volumes[s.Volume]
-		if s == nil || s.Type != "local" || s.Volume == "" || v == nil {
+		if v == nil {
 			continue
 		}
 		used[s.Volume] = true

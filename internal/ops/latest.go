@@ -106,6 +106,9 @@ func syncNode(ctx context.Context, repo *repository.Repository, n *bak.Node, dst
 				return err
 			}
 			for _, child := range t.Nodes {
+				if err := bak.CheckName(child.Name); err != nil {
+					return fmt.Errorf("%s: %w", dst, err)
+				}
 				keep[child.Name] = true
 				if err := syncNode(ctx, repo, child, filepath.Join(dst, child.Name)); err != nil {
 					return err

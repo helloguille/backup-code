@@ -2,6 +2,7 @@ package sched
 
 import (
 	"fmt"
+	"html"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,8 +31,8 @@ var plist = `<?xml version="1.0" encoding="UTF-8"?>
 func Install(bin string) (string, error) {
 	home, _ := os.UserHomeDir()
 	p := Plist()
-	body := strings.NewReplacer("{{label}}", Label, "{{bin}}", bin,
-		"{{log}}", filepath.Join(home, "Library", "Logs", cfg.Name+".log")).Replace(plist)
+	body := strings.NewReplacer("{{label}}", Label, "{{bin}}", html.EscapeString(bin),
+		"{{log}}", html.EscapeString(filepath.Join(home, "Library", "Logs", cfg.Name+".log"))).Replace(plist)
 	_ = exec.Command("launchctl", "unload", p).Run()
 	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 		return "", err

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/helloguille/backup-code/internal/cfg"
 )
@@ -16,7 +17,7 @@ Description=backup-code: run due backups
 
 [Service]
 Type=oneshot
-ExecStart=%q backup --due
+ExecStart=%s backup --due
 Nice=10
 IOSchedulingClass=idle
 `
@@ -46,7 +47,9 @@ func Install(bin string) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(dir, cfg.Name+".service"), []byte(fmt.Sprintf(unitService, bin)), 0o644); err != nil {
+	// in a unit file % starts a specifier and $ a variable: doubled, they are themselves
+	exe := strings.NewReplacer("%", "%%", "$", "$$").Replace(fmt.Sprintf("%q", bin))
+	if err := os.WriteFile(filepath.Join(dir, cfg.Name+".service"), []byte(fmt.Sprintf(unitService, exe)), 0o644); err != nil {
 		return "", err
 	}
 	if err := os.WriteFile(filepath.Join(dir, cfg.Name+".timer"), []byte(unitTimer), 0o644); err != nil {

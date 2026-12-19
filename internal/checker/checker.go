@@ -263,12 +263,13 @@ func compare(ctx context.Context, repo *repository.Repository, sn *bak.Snapshot,
 		if done >= n || ctx.Err() != nil {
 			break
 		}
-		fi, err := os.Lstat(c.path)
-		if err != nil || uint64(fi.Size()) != c.node.Size || !fi.ModTime().UTC().Equal(c.node.ModTime) {
+		local := bak.LocalPath(c.path) // C:\Users\me on Windows, the same path elsewhere
+		fi, err := os.Lstat(local)
+		if err != nil || !fi.Mode().IsRegular() || uint64(fi.Size()) != c.node.Size || !fi.ModTime().UTC().Equal(c.node.ModTime) {
 			skipped++ // changed or gone since the backup; nothing to compare
 			continue
 		}
-		f, err := os.Open(c.path)
+		f, err := os.Open(local)
 		if err != nil {
 			continue
 		}

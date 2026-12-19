@@ -92,7 +92,7 @@ func OpenBackend(ctx context.Context, c *cfg.Config, name string, st *cfg.Storag
 		}
 		return local.Open(dir, create || st.OnDisk())
 	case "sftp":
-		return sftp.Open(st.Host, st.Path, st.Identity, create)
+		return sftp.Open(st.Host, st.Path, cfg.ExpandHome(st.Identity), create)
 	case "gcs":
 		return gcs.Open(ctx, st.Bucket, st.Prefix)
 	case "s3":
@@ -347,11 +347,7 @@ func ForgetAndPrune(ctx context.Context, c *cfg.Config, stName string, dryRun bo
 	if err != nil {
 		return err
 	}
-	defer func() {
-		for _, r := range repos {
-			r.Close()
-		}
-	}()
+	defer closeRepos(repos)
 	for _, r := range repos {
 		if len(repos) > 1 {
 			logf.log("%s repository", kindWord(r.Open))
@@ -405,11 +401,7 @@ func Verify(ctx context.Context, c *cfg.Config, stName string, opt checker.Optio
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		for _, r := range repos {
-			r.Close()
-		}
-	}()
+	defer closeRepos(repos)
 	var all *checker.Result
 	for _, r := range repos {
 		res, err := checker.Check(ctx, r.Repository, opt)

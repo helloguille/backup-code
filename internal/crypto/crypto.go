@@ -116,6 +116,11 @@ func (w *Wrapped) Unwrap(password string) (*Key, error) {
 	if w.KDF != "argon2id" {
 		return nil, fmt.Errorf("unsupported kdf %q", w.KDF)
 	}
+	// The key file is not encrypted: refuse settings that would crash
+	// argon2 (zero) or take all the memory (a forged file).
+	if p := w.Par; p.Time < 1 || p.Time > 64 || p.Threads < 1 || p.Memory < 8*uint32(p.Threads) || p.Memory > 4<<20 || len(w.Salt) < 8 {
+		return nil, fmt.Errorf("key file with unusable argon2id settings (t=%d m=%d p=%d)", p.Time, p.Memory, p.Threads)
+	}
 	plain, err := w.userKey(password).Open(w.Data, []byte("bak master key"))
 	if err != nil {
 		return nil, err

@@ -202,7 +202,7 @@ func (a *Assistant) runTool(ctx context.Context, c *cfg.Config, name string, raw
 	}
 	b, _ := json.Marshal(out)
 	if len(b) > 40000 {
-		b = append(b[:40000], []byte("…(truncated)")...)
+		b = []byte(strings.ToValidUTF8(string(b[:40000]), "") + "…(truncated)") // never half a character
 	}
 	return string(b), false
 }

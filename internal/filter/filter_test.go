@@ -1,6 +1,9 @@
 package filter
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 func TestRules(t *testing.T) {
 	r, err := New([]string{"/root"}, []string{"node_modules/", "*.log", "/build", "docs/tmp", "~/abs/x"})
@@ -105,5 +108,16 @@ func TestGitignore(t *testing.T) {
 	}
 	if Validate("# note") != nil || Validate("!x") != nil || Validate("!") == nil {
 		t.Error("Validate: comments and ! patterns")
+	}
+}
+
+func TestExpandHome(t *testing.T) {
+	userHome = func() (string, error) { return filepath.FromSlash("/home"), nil }
+	for in, want := range map[string]string{
+		"~": "/home", "~/x/y": "/home/x/y", "~other/x": "~other/x", "/a/~/b": "/a/~/b", "C:/Users/ME~1/k": "C:/Users/ME~1/k", "": "",
+	} {
+		if got := filepath.ToSlash(ExpandHome(in)); got != want {
+			t.Errorf("ExpandHome(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

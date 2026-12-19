@@ -101,7 +101,7 @@ backup-code init {storage} --generate  # makes a strong password and prints it o
 
 // askEncrypt asks whether the storage gets a password; true means none.
 func askEncrypt(name string) (none bool, err error) {
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
+	if !isTerminal(os.Stdin) {
 		return false, errors.New("no terminal to ask: use --no-password, --generate or set BACKUP_CODE_PASSWORD")
 	}
 	fmt.Printf("Set up storage %s\n", name)
@@ -120,7 +120,7 @@ func askEncrypt(name string) (none bool, err error) {
 }
 
 func askPassword() (string, error) {
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
+	if !isTerminal(os.Stdin) {
 		return "", errors.New("no terminal to ask for a password: use --generate or set BACKUP_CODE_PASSWORD")
 	}
 	fmt.Println("The password, kept in the keyring. Keep a copy in your password manager too:")

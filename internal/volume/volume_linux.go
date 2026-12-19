@@ -88,10 +88,15 @@ func scan() []Info {
 // Inspect describes the volume mounted at path.
 func Inspect(path string) (Info, error) {
 	Forget()
+	path = filepath.Clean(path)
+	var best Info // the deepest mount holding path
 	for _, in := range Mounted() {
-		if in.Mount == filepath.Clean(path) {
-			return in, nil
+		if rel, err := filepath.Rel(in.Mount, path); err == nil && filepath.IsLocal(rel) && len(in.Mount) > len(best.Mount) {
+			best = in
 		}
 	}
-	return Info{}, fmt.Errorf("%s is not a mounted volume", path)
+	if best.Mount == "" {
+		return Info{}, fmt.Errorf("%s is not on a mounted volume backup-code can identify (lsblk shows none with a UUID there)", path)
+	}
+	return best, nil
 }

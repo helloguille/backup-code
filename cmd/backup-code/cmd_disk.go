@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -106,7 +107,7 @@ backup-code disk add RED  # list the disks you can add`,
 				return err
 			}
 			fmt.Printf("registered %q: %s (%s, %s, %s free), uuid %s\n", name, in.Name, in.FS, ops.HumanBytes(in.Size), ops.HumanBytes(in.Free), in.UUID)
-			fmt.Printf("backups go to %s/%s\nnext: backup-code init %s, then add %q to a set's targets\n", in.Mount, path, name, name)
+			fmt.Printf("backups go to %s\nnext: backup-code init %s, then add %q to a set's targets\n", filepath.Join(in.Mount, path), name, name)
 			return nil
 		},
 	}
