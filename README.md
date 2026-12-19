@@ -26,6 +26,26 @@ An example conversation in the Assistant tab:
 
 > back up my projects to my SSD_Blue disk every day, but exclude the build and logs folders
 
+## Install
+
+backup-code is one program for macOS, Linux and Windows. It needs [Go](https://go.dev/dl/) 1.26 or newer to install:
+
+```
+go install github.com/helloguille/backup-code/cmd/backup-code@latest
+```
+
+This puts `backup-code` in Go's bin folder, `~/go/bin` (on Windows `%USERPROFILE%\go\bin`). If the command is not found, add that folder to your PATH:
+
+```
+export PATH="$PATH:$(go env GOPATH)/bin"    # in ~/.zshrc or ~/.bashrc
+```
+
+Then run `backup-code` to open the dashboard.
+
+The Assistant tab uses Claude, so it needs an Anthropic API key from [console.anthropic.com](https://console.anthropic.com). The first time, it asks for one: paste it there and it is kept in `~/.config/backup-code/anthropic.env`, only on your computer. `ANTHROPIC_API_KEY` or `ant auth login` work too. 
+
+The rest of the application works without a key.
+
 ## Declarative backups
 
 Declare what should be true ("user folder go to "SSD 1", daily, without build folders") in the plan file. 

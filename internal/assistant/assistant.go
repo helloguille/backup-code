@@ -410,7 +410,7 @@ func explain(err error) error {
 	if errors.As(err, &apierr) {
 		switch apierr.StatusCode {
 		case 401, 403:
-			return errors.New("Claude API: not signed in. Run `ant auth login`, or put ANTHROPIC_API_KEY=… in " + KeyFile() + ", then try again")
+			return fmt.Errorf("%w: the key was refused. Paste a new one with ctrl+k, or run `ant auth login`", ErrNoCredentials)
 		case 429:
 			return errors.New("Claude API: rate limited, try again in a minute")
 		case 529, 503:
@@ -418,7 +418,7 @@ func explain(err error) error {
 		}
 	}
 	if strings.Contains(err.Error(), "credentials") || strings.Contains(err.Error(), "API key") {
-		return errors.New("Claude API: no credentials. Run `ant auth login`, or put ANTHROPIC_API_KEY=… in " + KeyFile())
+		return fmt.Errorf("%w: paste an API key with ctrl+k, or run `ant auth login`", ErrNoCredentials)
 	}
 	return fmt.Errorf("Claude API: %w", err)
 }

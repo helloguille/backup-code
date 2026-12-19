@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -50,6 +51,7 @@ type chatView struct {
 	offered  map[string]bool // paths already put in a checklist
 	back     int             // ↑ pressed: how many sent messages back the input shows (0: what is typed)
 	draft    string          // what was typed before ↑
+	key      *keyForm        // asking for a Claude API key, in place of the message box
 }
 
 type (
@@ -102,6 +104,9 @@ func newChat(ctx context.Context) chatView {
 	if saved := listChats(); len(saved) > 0 {
 		v.open(saved[0])
 		v.input.Placeholder = askPlaceholder
+	}
+	if !assistant.HasCredentials() {
+		v.key = newKeyForm()
 	}
 	return v
 }
@@ -163,6 +168,10 @@ func (v *chatView) update(m *model, msg tea.Msg) tea.Cmd {
 			v.entries = append(v.entries, chatEntry{who: "note", text: "stopped"})
 		case msg.err != nil:
 			v.entries = append(v.entries, chatEntry{who: "error", text: msg.err.Error()})
+			if errors.Is(msg.err, assistant.ErrNoCredentials) {
+				v.key = newKeyForm()
+				v.key.retry = v.lastAsked()
+			}
 		}
 		v.stopped = false
 		m.reload() // the assistant may have changed config or policies
@@ -180,6 +189,23 @@ func (v *chatView) update(m *model, msg tea.Msg) tea.Cmd {
 		}
 		v.render() // the answer is complete: its labels are fixed now
 		v.save()
+		return nil
+	case keySavedMsg:
+		if v.key == nil {
+			return nil
+		}
+		if msg.err != nil {
+			v.key.failed(msg.err)
+			return nil
+		}
+		retry := v.key.retry
+		v.key = nil
+		v.asst.UseKey(msg.key)
+		v.entries = append(v.entries, chatEntry{who: "note", text: "✓ API key saved in " + tilde(assistant.KeyFile())})
+		if retry != "" && !v.busy {
+			return v.send(m, retry)
+		}
+		v.render()
 		return nil
 	case tea.KeyMsg:
 		if v.picker != nil {
@@ -236,6 +262,13 @@ func (v *chatView) update(m *model, msg tea.Msg) tea.Cmd {
 			v.render()
 			return nil
 		}
+		if v.key != nil && !v.busy {
+			c, done := v.key.key(msg)
+			if done {
+				v.key = nil
+			}
+			return c
+		}
 		switch msg.String() {
 		case "enter":
 			text := strings.TrimSpace(v.input.Value())
@@ -246,6 +279,11 @@ func (v *chatView) update(m *model, msg tea.Msg) tea.Cmd {
 				return nil
 			}
 			v.input.SetValue("")
+			if assistant.LooksLikeKey(text) { // never into the conversation
+				v.key = newKeyForm()
+				v.key.problem = "that looks like an API key: paste it here, not in the chat"
+				return nil
+			}
 			v.input.Placeholder = askPlaceholder
 			v.back, v.draft = 0, ""
 			return v.send(m, text)
@@ -271,6 +309,11 @@ func (v *chatView) update(m *model, msg tea.Msg) tea.Cmd {
 		case "ctrl+o":
 			if !v.busy {
 				v.picker = newChatPicker(v.w)
+			}
+			return nil
+		case "ctrl+k":
+			if !v.busy {
+				v.key = newKeyForm()
 			}
 			return nil
 		case "up", "down": // like a shell: earlier messages, to edit and send again
@@ -444,6 +487,8 @@ func (v *chatView) view(m *model) string {
 		bottom = " " + v.question.help()
 	case v.busy:
 		bottom = " " + m.spin.View() + " " + sDim.Render(v.activity) + "   " + help("esc", "stop")
+	case v.key != nil:
+		return lipgloss.NewStyle().PaddingLeft(1).Render(v.vp.View()) + "\n\n" + v.key.view(v.w)
 	default:
 		bottom = " " + v.input.View()
 	}
@@ -458,7 +503,7 @@ func (v *chatView) view(m *model) string {
 	}
 	bottom += "\n " + sDim.Render(info)
 	if v.approval == nil && v.question == nil && !v.busy {
-		bottom += "\n " + help("ctrl+l", "new conversation", "ctrl+o", "earlier conversations")
+		bottom += "\n " + help("ctrl+l", "new conversation", "ctrl+o", "earlier conversations", "ctrl+k", "API key")
 	} else {
 		bottom += "\n" // the same height, so the conversation does not jump
 	}
@@ -659,6 +704,16 @@ func (v *chatView) open(c *savedChat) {
 	}
 	v.entries = append(v.entries, chatEntry{who: "resumed", text: "continuing the conversation from " + c.Updated.Local().Format("Mon 2 Jan 15:04") + ". Ctrl+L starts a new one"})
 	v.chatID, v.started, v.session = c.ID, c.Started, c.Usage
+}
+
+// lastAsked is the user's newest message, to ask again once a key is saved.
+func (v *chatView) lastAsked() string {
+	for i := len(v.entries) - 1; i >= 0; i-- {
+		if v.entries[i].who == "you" {
+			return v.entries[i].text
+		}
+	}
+	return ""
 }
 
 // startPrompt is the placeholder of every new conversation: Enter on an
