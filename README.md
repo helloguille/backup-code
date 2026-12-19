@@ -34,18 +34,6 @@ An example conversation in the Assistant tab:
 
 ```
 
-## Like Claude Code, for backups
-
-| Claude Code | backup-code |
-|---|---|
-| Works in your terminal, next to your code | Works in your terminal, next to your files |
-| You say what you want; it reads the code first | You say what you want; it reads your folders, sizes, disks and snapshots first |
-| Proposes edits as diffs, applies them when you approve | Proposes config and `.backup.json` changes as diffs, applies them when you press `y` |
-| `CLAUDE.md` in a folder tells it how to treat that folder | `.backup.json` in a folder says what to leave out there, where it may go, and why |
-| Your code in git is the source of truth | One declarative file, `~/.config/backup-code/config.json`, is the source of truth |
-| Runs tests to check its work | Checks every storage monthly: structure, data, and files compared byte for byte |
-
-
 ## The config file
 
 A full one:
@@ -90,16 +78,6 @@ A full one:
 | `skip_disks` | Disks that already hold backups or archives: never backed up, never offered as new disks. |
 | `global_exclude` | Patterns left out of every set. |
 | `policies` | Whether `.backup.json` files in folders are read (a set can override it). |
-
-
-## Verification
-
-`check` proves the structure: every snapshot's trees and blobs exist.
-`--read-data` downloads a share of the packs, checks their hashes and decrypts
-every blob. `--compare` restores random unchanged files in memory and compares
-them byte for byte with the disk. The hourly job runs a check (5% read, 10
-files compared) on any storage not checked for 30 days.
-
 
 ## Build
 
