@@ -23,6 +23,9 @@ type Info struct {
 	External    bool   `json:"external"`
 	Writable    bool   `json:"writable"`
 	TimeMachine bool   `json:"time_machine,omitempty"` // a Time Machine destination
+	// Installer: a read-only disk image, such as an app's .dmg. It cannot
+	// hold backups, so the disk list leaves it out.
+	Installer bool `json:"-"`
 }
 
 var cache struct {

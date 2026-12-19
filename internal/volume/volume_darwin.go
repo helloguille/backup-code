@@ -27,6 +27,7 @@ func Inspect(path string) (Info, error) {
 		RemovableMediaOrExternalDevice bool
 		WritableVolume                 bool
 		APFSVolumeRoles                []string
+		BusProtocol                    string
 	}
 	if _, err := plist.Unmarshal(out, &d); err != nil {
 		return Info{}, fmt.Errorf("diskutil: %w", err)
@@ -35,7 +36,8 @@ func Inspect(path string) (Info, error) {
 		return Info{}, fmt.Errorf("%s is not a mounted volume", path)
 	}
 	in := Info{Name: d.VolumeName, UUID: d.VolumeUUID, Mount: d.MountPoint, FS: d.FilesystemType,
-		Size: d.TotalSize, External: !d.Internal || d.RemovableMediaOrExternalDevice, Writable: d.WritableVolume}
+		Size: d.TotalSize, External: !d.Internal || d.RemovableMediaOrExternalDevice, Writable: d.WritableVolume,
+		Installer: d.BusProtocol == "Disk Image" && !d.WritableVolume}
 	for _, r := range d.APFSVolumeRoles {
 		in.TimeMachine = in.TimeMachine || r == "Backup"
 	}
@@ -53,7 +55,7 @@ func Inspect(path string) (Info, error) {
 func scan() []Info {
 	var list []Info
 	for _, mnt := range mountPoints() {
-		if in, err := Inspect(mnt); err == nil {
+		if in, err := Inspect(mnt); err == nil && !in.Installer {
 			list = append(list, in)
 		}
 	}
