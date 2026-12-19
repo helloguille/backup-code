@@ -72,18 +72,6 @@ An example conversation in the Assistant tab:
 
 </details>
 
-| Key | What it declares |
-|---|---|
-| `sets` | Named groups of folders and files (`include`), what to leave out (`exclude`), and where each goes (`targets`). |
-| `targets.<storage>` | `schedule`: `hourly`, `daily`, `weekly`, `monthly`, `yearly`, `manual` or a duration like `12h`. `keep`: a number (the last N), or `{"last", "hourly", "daily", "weekly", "monthly", "yearly"}` counts: each keeps the newest snapshot of its last N periods. The two newest snapshots are always kept, so a backup can be compared with the one before. |
-| `storages` | Where snapshots live: `disk` (an external disk), `local` (a folder), `sftp` (ssh-agent or `~/.ssh` keys, known_hosts checked), `gcs` (`gcloud auth application-default login`), `s3` (any S3-compatible service). Each has one name: a disk's own name, the bucket's or the host. |
-| `disk` storages | Found by `uuid` wherever the disk is mounted, so another disk with the same name is never written to. Renaming the storage renames the disk (`backup-code storage rename`, or **n** in Disks), and a disk renamed in Finder is followed. Backups go to a `backup-code` folder on it. |
-| `encrypted` | Set when a storage is set up (`backup-code init`, or **i** in Disks): `true` with a password, `false` readable by anyone with the storage. Every set going there follows it. |
-| `requires_encrypted` | On a set: it may only go to storages with `"encrypted": true`; anything else does not validate. Default `false`. |
-| `skip_disks` | Disks that already hold backups or archives: never backed up, never offered as new disks. |
-| `global_exclude` | Patterns left out of every set. |
-| `policies` | Whether `.backup.json` files in folders are read (a set can override it). |
-
 ## Build
 
 ```
