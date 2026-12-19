@@ -25,7 +25,10 @@ const (
 // against each include folder and its parent ("shop/vendor" under ~/code).
 func Classify(c *cfg.Config, s string) Coverage {
 	s = strings.TrimSpace(s)
-	if c == nil || s == "" || strings.ContainsAny(s, " \t\n") {
+	// Words with spaces are prose, unless they are a whole path: folders
+	// like "~/Desktop/Fotos 2" are judged like any other.
+	whole := strings.HasPrefix(s, "~") || filepath.IsAbs(s)
+	if c == nil || s == "" || strings.ContainsAny(s, "\t\n") || strings.Contains(s, " ") && !whole {
 		return Unknown
 	}
 	for _, set := range c.Sets {

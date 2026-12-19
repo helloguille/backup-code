@@ -108,7 +108,7 @@ func (a *askState) update(k tea.KeyMsg) (reply askReply, done bool) {
 }
 
 func (a *askState) answer() askReply {
-	ans := assistant.Answer{Selected: []string{}, Other: strings.TrimSpace(a.other.Value())}
+	ans := assistant.Answer{Selected: []string{}, Other: withoutKey(strings.TrimSpace(a.other.Value()))}
 	if a.msg.q.Multi {
 		for i, t := range a.ticked {
 			if t {
@@ -192,22 +192,41 @@ func (a *askState) answered(r askReply) string {
 
 var codeSpanRe = regexp.MustCompile("`([^`\n]+)`")
 
-// suggestions finds the paths in an answer that exist but are neither
-// included in a set nor excluded by a rule, so the user can tick them
-// instead of answering in prose. Paths listed under a "skip these" line are
-// left out, and so is anything already offered in this conversation.
+// proposes reports whether a lead-in line offers the list below it as
+// folders to add: "Not in any set yet, and worth adding:". A list under
+// any other line (what the next run holds, what changed) answers a
+// question, and gets no checklist.
+func proposes(leadIn string) bool {
+	low := strings.ToLower(leadIn)
+	for _, no := range []string{"skip", "reinstall", "rebuil", "don't need", "not worth"} {
+		if strings.Contains(low, no) {
+			return false
+		}
+	}
+	for _, yes := range []string{"not in any set", "not in a set", "in no set", "not covered", "not backed up", "n't backed up",
+		"not being backed up", "worth adding", "worth backing up", "could add", "can add", "want to add", "to add", "missing from"} {
+		if strings.Contains(low, yes) {
+			return true
+		}
+	}
+	return false
+}
+
+// suggestions finds the paths the answer proposes to add: in a bullet list
+// introduced as not backed up yet (see proposes), existing, and neither
+// included in a set nor excluded by a rule. The user ticks them instead of
+// answering in prose. Anything already offered in this conversation is
+// left out.
 func (v *chatView) suggestions(text string) []assistant.Option {
 	var opts []assistant.Option
-	skipping := false
+	proposing := false
 	for _, line := range strings.Split(text, "\n") {
 		t := strings.TrimSpace(line)
 		item := strings.HasPrefix(t, "- ") || strings.HasPrefix(t, "* ")
 		if !item && t != "" { // a lead-in line decides the list below it
-			low := strings.ToLower(t)
-			skipping = strings.Contains(low, "skip") || strings.Contains(low, "reinstall") ||
-				strings.Contains(low, "rebuil") || strings.Contains(low, "don't need") || strings.Contains(low, "not worth")
+			proposing = proposes(t)
 		}
-		if skipping || !item { // only bullet lists propose; a sentence naming a path states a fact
+		if !proposing || !item { // a sentence naming a path states a fact
 			continue
 		}
 		for _, m := range codeSpanRe.FindAllStringSubmatch(line, -1) {

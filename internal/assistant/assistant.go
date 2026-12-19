@@ -446,8 +446,11 @@ row each (size and reason in detail, your recommendations pre-ticked). If the
 user only asks what they might be missing, just answer; offer the list once
 they want to act on it. When the user asks for a checklist or to choose, call
 ask_user. Never draw "[ ]" boxes in text: the terminal cannot tick them. Put
-each path you suggest in its own backticks: after your answer, the dashboard
-offers every folder you mention that no set covers as a list to tick.
+each path you suggest in its own backticks. When you propose folders to add,
+list them as bullets under a line that says so, like "Not in any set yet, and
+worth adding:": after your answer, the dashboard offers those that no set
+covers as a list to tick. It offers nothing for a list that only answers a
+question (what the next run holds, what changed, what is large).
 - Cloud folders often hold online-only files with no local copy;
   find_sources counts them. A backup of such a folder only gets what is
   downloaded. Say so, and suggest backing up the account itself (an export
